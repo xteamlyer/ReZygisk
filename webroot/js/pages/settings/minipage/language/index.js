@@ -18,10 +18,7 @@ let availableLanguages = [ -1 /* INFO: To tell we haven't checked yet */ ]
 
 async function _getLanguageData(lang_file) {
   return fetch(`lang/${lang_file}`)
-    .then((response) => response.json())
-    .then((data) => {
-      return data
-    })
+    .then((response) => (response.ok ? response.json() : false))
     .catch(() => false)
 }
 
@@ -29,34 +26,51 @@ export async function loadOnce() {
   const langListCmd = await exec('/system/bin/ls /data/adb/modules/rezygisk/webroot/lang')
   if (langListCmd.errno !== 0) {
     toast('Error getting language list!')
-
-    return;
+    availableLanguages = []
+    return
   }
 
-  const langList = langListCmd.stdout.split('\n')
+  const langList = langListCmd.stdout
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.endsWith('.json'))
   if (langList.length === 0) {
     toast('No languages found!')
-
-    return;
+    availableLanguages = []
+    return
   }
 
   availableLanguages = langList
 }
 
 export async function loadOnceView() {
-  const lang_list_buf = []
+  if (availableLanguages.length === 1 && availableLanguages[0] === -1) {
+    await loadOnce()
+  }
+
+  const langListEl = document.getElementById('lang_list')
+  if (!langListEl) return
+  langListEl.innerHTML = ''
+
   for (let i = 0; i < availableLanguages.length; i++) {
     const langCode = availableLanguages[i]
     const langData = await _getLanguageData(langCode)
+    if (!langData || !langData.langName) continue
 
-    lang_list_buf.push(`
-      <div lang-data="${langCode}" class="dim card card_animation" style="padding: 20px 15px; cursor: pointer;">
-        <div lang-data="${langCode}" class="dimc" style="font-size: 1.1em;">${langData.langName}</div>
-      </div>
-    `)
+    const card = document.createElement('div')
+    card.setAttribute('lang-data', langCode)
+    card.className = 'dim card card_animation'
+    card.style.cssText = 'padding: 20px 15px; cursor: pointer;'
+
+    const label = document.createElement('div')
+    label.setAttribute('lang-data', langCode)
+    label.className = 'dimc'
+    label.style.fontSize = '1.1em'
+    label.textContent = langData.langName
+
+    card.appendChild(label)
+    langListEl.appendChild(card)
   }
-
-  document.getElementById('lang_list').innerHTML = lang_list_buf.join('')
 }
 
 export async function onceViewAfterUpdate() {
@@ -64,21 +78,13 @@ export async function onceViewAfterUpdate() {
 }
 
 export async function load() {
-  // _setNewThemeIcon()
+  const langListEl = document.getElementById('lang_list')
+  if (!langListEl) return
 
-  // const sp_lang_close = document.getElementById('sp_lang_close')
-
-  // sp_lang_close.addEventListener('click', async function langCloseButtonListener() {
-  //   sp_lang_close.removeEventListener('click', langCloseButtonListener)
-  //   loadPage('settings')
-  // })
-
-  document.addEventListener('click', async function langButtonListener(event) {
+  langListEl.onclick = async (event) => {
     const getLangLocate = event.target.getAttribute('lang-data')
     const main_html = document.getElementById('main_html')
     if (!getLangLocate || typeof getLangLocate !== 'string') return
-
-    document.removeEventListener('click', langButtonListener)
 
     /* INFO: Strip .json from the end of the filename */
     setLanguage(getLangLocate.replace('.json', ''))
@@ -86,8 +92,7 @@ export async function load() {
     if (getLangLocate.includes('ar_')) main_html.setAttribute('dir', 'rtl')
     else main_html.setAttribute('dir', 'ltr')
 
-    loadPage('settings')
-
-    reloadPage()
-  }, false)
+    await loadPage('settings')
+    await reloadPage()
+  }
 }

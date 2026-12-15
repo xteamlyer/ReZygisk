@@ -369,8 +369,11 @@ int fork_dont_care(void) {
       _exit(0);
     }
   } else {
-    int status;
-    TEMP_FAILURE_RETRY(waitpid(pid, &status, __WALL));
+    int status = 0;
+    if (TEMP_FAILURE_RETRY(waitpid(pid, &status, __WALL)) == -1 ||
+        !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+      return -1;
+    }
   }
 
   return pid;
@@ -909,6 +912,25 @@ bool wait_for_ptrace_syscall_stop(int pid, int *status) {
     }
 
     if (is_syscall_stop) return true;
+
+    if (stop_event == PTRACE_EVENT_SECCOMP) {
+      if (ptrace(PTRACE_SYSCALL, pid, 0, 0) == -1) {
+        PLOGE("PTRACE_SYSCALL after seccomp");
+        return false;
+      }
+      continue;
+    }
+
+    if (stop_event == 0 && stop_sig != SIGSEGV && stop_sig != SIGBUS &&
+        stop_sig != SIGILL && stop_sig != SIGABRT && stop_sig != SIGFPE) {
+      if (step_retries++ < 16) {
+        if (ptrace(PTRACE_SYSCALL, pid, 0, stop_sig) == -1) {
+          PLOGE("PTRACE_SYSCALL forward signal");
+          return false;
+        }
+        continue;
+      }
+    }
 
     char status_str[64];
     parse_status(*status, status_str, sizeof(status_str));

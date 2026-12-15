@@ -399,14 +399,16 @@ static void rezygiskd_listener_callback(void) {
             goto set_info_modules_cleanup;
           }
 
-          env_info->modules[i] = strndup(raw_modules, (size_t)(end - raw_modules));
+          size_t rem = (size_t)(end - raw_modules);
+          env_info->modules[i] = strndup(raw_modules, rem);
           if (env_info->modules[i] == NULL) {
             PLOGE("malloc %s module name", daemon_name);
 
             goto set_info_modules_cleanup;
           }
 
-          raw_modules += strlen(env_info->modules[i]) + 1;
+          size_t mod_len = strlen(env_info->modules[i]);
+          raw_modules += (mod_len < rem) ? (mod_len + 1) : rem;
         }
 
         update_status(NULL);
@@ -533,8 +535,8 @@ static bool ensure_daemon_created(bool is_64bit) {
 }
 
 #define CHECK_DAEMON_EXIT(abi)                                                                    \
-  if (status##abi.supported && status##abi.daemon_running &&                                      \
-      pid == status##abi.daemon_pid && !WIFSTOPPED(sigchld_status)) {                             \
+  if (status##abi.supported && status##abi.daemon_running && pid == status##abi.daemon_pid) {     \
+    if (WIFSTOPPED(sigchld_status)) continue;                                                     \
     char status_str[64];                                                                          \
     parse_status(sigchld_status, status_str, sizeof(status_str));                                 \
                                                                                                   \
@@ -703,7 +705,12 @@ static void sigchld_listener_callback(void) {
           LOGV("Forked %ld", child_pid);
         } else if (STOPPED_WITH(SIGTRAP, PTRACE_EVENT_STOP) &&
                    (tracing_state == STOPPING || tracing_state == EXITING)) {
-          if (ptrace(PTRACE_DETACH, 1, 0, 0) == -1) PLOGE("failed to detach init");
+          if (ptrace(PTRACE_DETACH, 1, 0, 0) == -1 && errno != ESRCH) {
+            PLOGE("failed to detach init");
+            ptrace(PTRACE_CONT, 1, 0, 0);
+
+            continue;
+          }
 
           if (tracing_state == EXITING) {
             LOGI("Detached init for exit");
@@ -1156,9 +1163,13 @@ static bool prepare_environment(void) {
   char zygote_prop[PROP_VALUE_MAX] = { 0 };
   __system_property_get("ro.zygote", zygote_prop);
 
+  char abi32_prop[PROP_VALUE_MAX] = { 0 };
+  __system_property_get("ro.product.cpu.abilist32", abi32_prop);
+  bool has_active_tango = has_32 && abi32_prop[0] != '\0' && (access("/system_ext/bin/tango_translator", X_OK) == 0);
+
   if (zygote_prop[0] != '\0') {
     expect_zygote64 = has_64 && (strstr(zygote_prop, "64") != NULL);
-    expect_zygote32 = has_32 && (strstr(zygote_prop, "32") != NULL);
+    expect_zygote32 = has_32 && (strstr(zygote_prop, "32") != NULL || has_active_tango);
   } else {
     expect_zygote64 = has_64;
     expect_zygote32 = has_32;

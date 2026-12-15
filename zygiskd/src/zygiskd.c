@@ -244,6 +244,17 @@ static int spawn_companion(char *restrict argv[], char *restrict name, int lib_f
     _exit(0);
   }
 
+  if (companion_fd <= STDERR_FILENO) {
+    int moved = fcntl(companion_fd, F_DUPFD, STDERR_FILENO + 1);
+    if (moved == -1) {
+      LOGE("Failed relocating companion fd: %s", strerror(errno));
+      close(companion_fd);
+      _exit(1);
+    }
+    close(companion_fd);
+    companion_fd = moved;
+  }
+
   if (fcntl(companion_fd, F_SETFD, 0) == -1) {
     LOGE("Failed removing FD_CLOEXEC flag: %s", strerror(errno));
 
@@ -587,8 +598,18 @@ void zygiskd_start(char *restrict argv[]) {
         ret = write_uint32_t(client_fd, our_pid);
         ASSURE_SIZE_WRITE("UpdateMountNamespace", "our_pid", ret, sizeof(our_pid), break);
 
-        if ((enum MountNamespaceState)mns_state == Clean)
-          save_mns_fd(pid, Mounted);
+        if ((enum MountNamespaceState)mns_state != Clean && (enum MountNamespaceState)mns_state != Mounted) {
+          LOGE("Invalid mount namespace state %u from pid %d", (unsigned)mns_state, pid);
+
+          ret = write_uint32_t(client_fd, (uint32_t)0);
+          ASSURE_SIZE_WRITE("UpdateMountNamespace", "ns_fd", ret, sizeof(uint32_t), break);
+
+          break;
+        }
+
+        if ((enum MountNamespaceState)mns_state == Clean && save_mns_fd(pid, Mounted) == -1) {
+          LOGW("Failed to cache mounted namespace fd for pid %d", pid);
+        }
 
         int ns_fd = save_mns_fd(pid, (enum MountNamespaceState)mns_state);
         if (ns_fd == -1) {

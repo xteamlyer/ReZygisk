@@ -248,9 +248,24 @@ bool trace_zygote(int pid, bool tango_flag) {
   CONT_OR_DIE
   WAIT_OR_DIE
 
-  if (STOPPED_WITH(SIGTRAP, PTRACE_EVENT_STOP)) {
-    CONT_OR_DIE
-    WAIT_OR_DIE
+  for (int retries = 0; retries < 8 && !STOPPED_WITH(SIGCONT, 0); retries++) {
+    if (STOPPED_WITH(SIGTRAP, PTRACE_EVENT_STOP)) {
+      CONT_OR_DIE
+      WAIT_OR_DIE
+      continue;
+    }
+    if (WIFSTOPPED(status) && (status >> 16) == 0) {
+      int sig = WSTOPSIG(status);
+      if (sig != SIGSEGV && sig != SIGBUS && sig != SIGILL && sig != SIGABRT && sig != SIGFPE) {
+        if (ptrace(PTRACE_CONT, pid, 0, sig) == -1) {
+          PLOGE("cont forward signal");
+          return false;
+        }
+        WAIT_OR_DIE
+        continue;
+      }
+    }
+    break;
   }
 
   if (STOPPED_WITH(SIGCONT, 0)) {
@@ -262,7 +277,11 @@ bool trace_zygote(int pid, bool tango_flag) {
       return false;
     }
 
-    WAIT_OR_DIE
+    if (!wait_for_ptrace_syscall_stop(pid, &status)) {
+      LOGE("Failed waiting for syscall stop before detach");
+      ptrace(PTRACE_DETACH, pid, 0, SIGCONT);
+      return false;
+    }
 
     if (ptrace(PTRACE_DETACH, pid, 0, SIGCONT) == -1) {
       PLOGE("PTRACE_DETACH");

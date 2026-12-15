@@ -6,10 +6,17 @@ import { loadPage } from './pages/pageLoader.js'
 
 /* INFO: This sets the default theme to system if not set */
 let sys_theme = localStorage.getItem('/ReZygisk/theme')
-if (!sys_theme) sys_theme = setThemeData('system')
+if (!sys_theme || !Object.prototype.hasOwnProperty.call(themeList, sys_theme)) {
+  sys_theme = setThemeData('system')
+}
 themeList[sys_theme](true)
 
-const ConfigState = JSON.parse(localStorage.getItem('/ReZygisk/webui_config') || '{}')
+let ConfigState = {}
+try {
+  ConfigState = JSON.parse(localStorage.getItem('/ReZygisk/webui_config') || '{}') || {}
+} catch {
+  ConfigState = {}
+}
 
 if (!ConfigState.disableFullscreen) fullScreen(true)
 
@@ -29,15 +36,16 @@ document.addEventListener('click', async (event) => {
   const getLink = event.target.getAttribute('credit-link')
   if (!getLink || typeof getLink !== 'string') return;
 
-  const ptrace64Cmd = await exec(`am start -a android.intent.action.VIEW -d https://${getLink}`).catch(() => {
-    return window.open(`https://${getLink}`, "_blank", 'toolbar=0,location=0,menubar=0')
-  })
+  const ptrace64Cmd = await exec(`am start -a android.intent.action.VIEW -d https://${getLink}`).catch(() => ({ errno: 1 }))
 
-  if (ptrace64Cmd.errno !== 0) return window.open(`https://${getLink}`, "_blank", 'toolbar=0,location=0,menubar=0')
+  if (!ptrace64Cmd || ptrace64Cmd.errno !== 0) {
+    window.open(`https://${getLink}`, "_blank", 'toolbar=0,location=0,menubar=0')
+  }
 }, false)
 
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (event) => {
-  if (sys_theme !== 'system') return
+  const currentTheme = localStorage.getItem('/ReZygisk/theme') || 'system'
+  if (currentTheme !== 'system') return
 
   const newColorScheme = event.matches ? 'dark' : 'light'
   if (newColorScheme === 'dark') setDark()

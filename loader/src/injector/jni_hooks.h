@@ -541,7 +541,7 @@ static void do_hook_zygote(JNIEnv *env) {
   const char *clz = "com/android/internal/os/Zygote";
 
   int fork_specialize_methods_count = sizeof(nativeForkAndSpecialize_methods) / sizeof(nativeForkAndSpecialize_methods[0]);
-  hook_jni_methods(env, clz, nativeForkAndSpecialize_methods, fork_specialize_methods_count);
+  hook_jni_methods_internal(env, clz, nativeForkAndSpecialize_methods, fork_specialize_methods_count, true);
   for (int i = 0; i < fork_specialize_methods_count; i++) {
     if (!nativeForkAndSpecialize_methods[i].fnPtr) continue;
 
@@ -551,7 +551,7 @@ static void do_hook_zygote(JNIEnv *env) {
   }
 
   int specialize_methods_count = sizeof(nativeSpecializeAppProcess_methods) / sizeof(nativeSpecializeAppProcess_methods[0]);
-  hook_jni_methods(env, clz, nativeSpecializeAppProcess_methods, specialize_methods_count);
+  hook_jni_methods_internal(env, clz, nativeSpecializeAppProcess_methods, specialize_methods_count, true);
   for (int i = 0; i < specialize_methods_count; i++) {
     if (!nativeSpecializeAppProcess_methods[i].fnPtr) continue;
 
@@ -561,7 +561,7 @@ static void do_hook_zygote(JNIEnv *env) {
   }
 
   int server_methods_count = sizeof(nativeForkSystemServer_methods) / sizeof(nativeForkSystemServer_methods[0]);
-  hook_jni_methods(env, clz, nativeForkSystemServer_methods, server_methods_count);
+  hook_jni_methods_internal(env, clz, nativeForkSystemServer_methods, server_methods_count, true);
   for (int i = 0; i < server_methods_count; i++) {
     if (!nativeForkSystemServer_methods[i].fnPtr) continue;
 

@@ -20,10 +20,10 @@ async function _getMonitorState() {
 
 async function _updateDynamicElement() {
   const monitor_status = document.getElementById('monitor_status')
-  const strings = await getStrings(whichCurrentPage())
+  const strings = await getStrings('actions')
   const monitorState = await _getMonitorState()
 
-  if (monitorState == null) return;
+  if (!monitor_status || !strings || monitorState == null) return;
 
   switch (monitorState) {
     case '0': monitor_status.innerHTML = strings.monitor.status.tracing; break;
@@ -39,11 +39,11 @@ export async function loadOnce() {
 }
 
 export async function loadOnceView() {
-  _updateDynamicElement()
+  return _updateDynamicElement()
 }
 
 export async function onceViewAfterUpdate() {
-  _updateDynamicElement()
+  return _updateDynamicElement()
 }
 
 export async function load() {
@@ -51,7 +51,8 @@ export async function load() {
   const monitor_stop = document.getElementById('monitor_stop_button')
   const monitor_pause = document.getElementById('monitor_pause_button')
   const monitor_status = document.getElementById('monitor_status')
-  const strings = await getStrings(whichCurrentPage())
+  const strings = await getStrings('actions')
+  if (!strings || !monitor_status) return
 
   const runCtl = (cmd) => exec(`if [ -x /data/adb/modules/rezygisk/bin/zygisk-ptrace64 ]; then /data/adb/modules/rezygisk/bin/zygisk-ptrace64 ctl ${cmd}; else /data/adb/modules/rezygisk/bin/zygisk-ptrace32 ctl ${cmd}; fi`)
 

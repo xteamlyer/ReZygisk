@@ -12,9 +12,9 @@
 
 static struct root_impl impl;
 
-void root_impls_setup(void) {
+void root_impls_setup(bool configure_umount) {
   struct root_impl_state state_ksu = { .state = Inexistent, .variant = KOfficial };
-  ksu_get_existence(&state_ksu);
+  ksu_get_existence(&state_ksu, configure_umount);
 
   if (state_ksu.state == Supported) {
     impl.impl = KernelSU;

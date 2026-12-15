@@ -35,11 +35,11 @@ fi
 
 case ",$CPU_ABIS," in
   *,arm64-v8a,*|*,x86_64,*)
-    ./bin/zygisk-ptrace64 monitor &
+    ./bin/zygisk-ptrace64 monitor </dev/null >/dev/null 2>&1 &
     ;;
   *)
     # INFO: Device is 32-bit only
-    ./bin/zygisk-ptrace32 monitor &
+    ./bin/zygisk-ptrace32 monitor </dev/null >/dev/null 2>&1 &
     ;;
 esac
 

@@ -10,7 +10,7 @@ export function exec(command, options) {
   if (typeof ksu === "undefined") {
     /* INFO: Assume this is a computer for ReZygisk testing */
 
-    return getDevelopmentExecResponse(command);
+    return Promise.resolve(getDevelopmentExecResponse(command));
   }
 
   if (typeof options === "undefined") {
@@ -86,6 +86,7 @@ export function spawn(command, args, options) {
   } else if (!(args instanceof Array)) {
     // allow for (command, options) signature
     options = args;
+    args = [];
   }
 
   if (typeof options === "undefined") {
@@ -101,6 +102,9 @@ export function spawn(command, args, options) {
   }
 
   child.on("exit", code => {
+    cleanup(childCallbackName);
+  });
+  child.on("error", () => {
     cleanup(childCallbackName);
   });
 

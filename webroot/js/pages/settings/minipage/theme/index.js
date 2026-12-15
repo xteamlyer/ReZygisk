@@ -11,17 +11,18 @@ export async function onceViewAfterUpdate() {
 }
 
 export async function load() {
-  document.addEventListener('click', async function themeButtonListener(event) {
+  const container = document.getElementById('mini_settings_theme_content')
+  if (!container) return
+
+  container.onclick = (event) => {
     const themeListKey = Object.keys(themeList)
     const getThemeMode = event.target.getAttribute('theme-data')
 
     if (!getThemeMode || typeof getThemeMode !== 'string' || !themeListKey.includes(getThemeMode)) return
 
-    document.removeEventListener('click', themeButtonListener)
-
     themeList[getThemeMode](true)
 
     setThemeData(getThemeMode)
     loadPage('settings')
-  }, false)
+  }
 }

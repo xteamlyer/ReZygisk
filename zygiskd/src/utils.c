@@ -430,6 +430,27 @@ static void free_mounts(struct mountinfos *restrict mounts) {
   mounts->length = 0;
 }
 
+static char *unescape_mountinfo(const char *src, size_t len) {
+  char *out = malloc(len + 1);
+  if (!out) return NULL;
+
+  size_t w = 0;
+  for (size_t r = 0; r < len; r++) {
+    if (src[r] == '\\' && r + 3 < len &&
+        src[r + 1] >= '0' && src[r + 1] <= '3' &&
+        src[r + 2] >= '0' && src[r + 2] <= '7' &&
+        src[r + 3] >= '0' && src[r + 3] <= '7') {
+      unsigned int val = (unsigned int)((src[r + 1] - '0') * 64 + (src[r + 2] - '0') * 8 + (src[r + 3] - '0'));
+      out[w++] = (char)val;
+      r += 3;
+    } else {
+      out[w++] = src[r];
+    }
+  }
+  out[w] = '\0';
+  return out;
+}
+
 static bool parse_mountinfo(const char *restrict pid, struct mountinfos *restrict mounts) {
   char path[PATH_MAX];
   snprintf(path, sizeof(path), "/proc/%s/mountinfo", pid);
@@ -488,13 +509,13 @@ static bool parse_mountinfo(const char *restrict pid, struct mountinfos *restric
       cap = new_cap;
     }
 
-    mounts->mounts[i].root = strndup(line + root_start, (size_t)(root_end - root_start));
+    mounts->mounts[i].root = unescape_mountinfo(line + root_start, (size_t)(root_end - root_start));
     if (mounts->mounts[i].root == NULL) goto cleanup_mount_allocs;
 
-    mounts->mounts[i].target = strndup(line + target_start, (size_t)(target_end - target_start));
+    mounts->mounts[i].target = unescape_mountinfo(line + target_start, (size_t)(target_end - target_start));
     if (mounts->mounts[i].target == NULL) goto cleanup_root;
 
-    mounts->mounts[i].source = strndup(line + source_start, (size_t)(source_end - source_start));
+    mounts->mounts[i].source = unescape_mountinfo(line + source_start, (size_t)(source_end - source_start));
     if (mounts->mounts[i].source == NULL) goto cleanup_target;
 
     i++;
@@ -579,6 +600,11 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state) {
   static int clean_namespace_fd = -1;
   static int mounted_namespace_fd = -1;
 
+  if (mns_state != Clean && mns_state != Mounted) {
+    LOGE("Invalid mount namespace state: %d", (int)mns_state);
+    return -1;
+  }
+
   if (mns_state == Clean && clean_namespace_fd != -1) return clean_namespace_fd;
   if (mns_state == Mounted && mounted_namespace_fd != -1) return mounted_namespace_fd;
 
@@ -618,6 +644,17 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state) {
     if (mns_state == Clean) {
       if (unshare(CLONE_NEWNS) == -1) {
         LOGE("unshare(CLONE_NEWNS): %s", strerror(errno));
+
+        if (write_uint8_t(socket_child, 0) != (ssize_t)sizeof(uint8_t)) {
+          LOGE("Failed to write to socket_child: %s", strerror(errno));
+        }
+
+        goto finalize_mns_fork;
+      }
+
+      /* INFO: Prevent umount2 from propagating back into Zygote or init shared mounts */
+      if (mount(NULL, "/", NULL, MS_REC | MS_SLAVE, NULL) == -1) {
+        LOGE("mount MS_SLAVE: %s", strerror(errno));
 
         if (write_uint8_t(socket_child, 0) != (ssize_t)sizeof(uint8_t)) {
           LOGE("Failed to write to socket_child: %s", strerror(errno));
@@ -681,6 +718,17 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state) {
     LOGE("open: %s", strerror(errno));
 
     goto fail_parent;
+  }
+
+  /* INFO: Avoid fd 0 since protocol uses 0 as error sentinel */
+  if (ns_fd == 0) {
+    int moved = fcntl(ns_fd, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+    if (moved == -1) {
+      LOGE("fcntl F_DUPFD_CLOEXEC: %s", strerror(errno));
+      goto fail_parent;
+    }
+    close(ns_fd);
+    ns_fd = moved;
   }
 
   uint8_t opened_signal = 1;

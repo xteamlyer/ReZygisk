@@ -43,7 +43,8 @@ async function _updateDynamicElement() {
   if (!ReZygiskState) return
 
   const all_modules = []
-  const strings = await getStrings(whichCurrentPage())
+  const strings = await getStrings('modules')
+  if (!strings) return
 
   if (ReZygiskState.rezygiskd) Object.keys(ReZygiskState.rezygiskd).forEach((daemon_bit) => {
     const daemon = ReZygiskState.rezygiskd[daemon_bit]
@@ -66,6 +67,7 @@ async function _updateDynamicElement() {
 
   if (all_modules.length !== 0) {
     const modules_list = document.getElementById('modules_list')
+    if (!modules_list) return
     modules_list.innerHTML = ''
     const emptyEl = document.createElement('div')
     emptyEl.id = 'modules_list_not_avaliable'
@@ -121,11 +123,11 @@ export async function loadOnce() {
 }
 
 export async function loadOnceView() {
-  _updateDynamicElement()
+  return _updateDynamicElement()
 }
 
 export async function onceViewAfterUpdate() {
-  _updateDynamicElement()
+  return _updateDynamicElement()
 }
 
 export async function load() {

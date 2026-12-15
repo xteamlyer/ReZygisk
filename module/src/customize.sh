@@ -67,23 +67,20 @@ if ! check_sepolicy "$TMPDIR/sepolicy.rule"; then
 fi
 
 ui_print "- Extracting module files"
-mkdir -p /data/adb/service.d
 extract "$ZIPFILE" 'module.prop'     "$MODPATH"
 extract "$ZIPFILE" 'post-fs-data.sh' "$MODPATH"
 extract "$ZIPFILE" 'uninstall.sh'    "$MODPATH"
-extract "$ZIPFILE" 'rezygisk.sh'     "/data/adb/service.d/"
 
 cp "$MODPATH/module.prop" "$MODPATH/module.prop.bak"
 
 chmod +x "$MODPATH/uninstall.sh"
-chmod +x "/data/adb/service.d/rezygisk.sh"
 
 mv "$TMPDIR/sepolicy.rule" "$MODPATH"
 
 mkdir -p "$MODPATH/bin" "$MODPATH/webroot"
 
 ui_print "- Extracting webroot"
-unzip -o "$ZIPFILE" "webroot/*" -x "*.sha256" -d "$MODPATH"
+unzip -o "$ZIPFILE" "webroot/*" -x "*.sha256" -d "$MODPATH" >&2 || abort "! Failed to extract webroot"
 
 # INFO: Utilize the one with the biggest output, as some devices with Tango have the full list
 #         in ro.product.cpu.abilist but others only have a subset there, and the full list in
@@ -100,19 +97,37 @@ fi
 SUPPORTS_32BIT=false
 SUPPORTS_64BIT=false
 
-case ",$CPU_ABIS," in
-  *,x86,*|*,armeabi*)
-    SUPPORTS_32BIT=true
-    ui_print "- Device supports 32-bit"
-    ;;
-esac
+if [ "$ARCH" = "x86" ] || [ "$ARCH" = "x64" ]; then
+  case ",$CPU_ABIS," in
+    *,x86,*)
+      SUPPORTS_32BIT=true
+      ui_print "- Device supports 32-bit"
+      ;;
+  esac
+  case ",$CPU_ABIS," in
+    *,x86_64,*)
+      SUPPORTS_64BIT=true
+      ui_print "- Device supports 64-bit"
+      ;;
+  esac
+else
+  case ",$CPU_ABIS," in
+    *,armeabi*)
+      SUPPORTS_32BIT=true
+      ui_print "- Device supports 32-bit"
+      ;;
+  esac
+  case ",$CPU_ABIS," in
+    *,arm64-v8a,*)
+      SUPPORTS_64BIT=true
+      ui_print "- Device supports 64-bit"
+      ;;
+  esac
+fi
 
-case ",$CPU_ABIS," in
-  *,x86_64,*|*,arm64-v8a,*)
-    SUPPORTS_64BIT=true
-    ui_print "- Device supports 64-bit"
-    ;;
-esac
+if [ "$SUPPORTS_32BIT" != true ] && [ "$SUPPORTS_64BIT" != true ]; then
+  abort "! Failed to detect supported CPU ABIs ($CPU_ABIS)"
+fi
 
 if [ "$SUPPORTS_32BIT" = true ]; then
   mkdir "$MODPATH/lib"
@@ -178,6 +193,10 @@ fi
 if [ "$SUPPORTS_64BIT" = true ]; then
   set_perm_recursive "$MODPATH/lib64" 0 0 0755 0644 u:object_r:system_lib_file:s0
 fi
+
+mkdir -p /data/adb/service.d
+extract "$ZIPFILE" 'rezygisk.sh' "/data/adb/service.d/"
+chmod +x "/data/adb/service.d/rezygisk.sh"
 
 # If Huawei's Maple is enabled, system_server is created with a special way which is out of Zygisk's control
 HUAWEI_MAPLE_ENABLED=$(grep_prop ro.maple.enable)

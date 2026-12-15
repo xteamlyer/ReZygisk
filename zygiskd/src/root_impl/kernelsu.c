@@ -70,7 +70,7 @@ static int ksu_fd = -1;
 static bool supports_manager_uid_retrieval = false;
 static bool ksu_uses_new_ksuctl = false;
 
-void ksu_get_existence(struct root_impl_state *state) {
+void ksu_get_existence(struct root_impl_state *state, bool configure_umount) {
   char platform[PROP_VALUE_MAX] = { 0 };
   get_property("ro.board.platform", platform);
 
@@ -143,16 +143,18 @@ void ksu_get_existence(struct root_impl_state *state) {
 
   ksu_uses_new_ksuctl = true;
 
-  struct ksu_set_feature_cmd cmd = {
-    .feature_id = 1, /* INFO: kernel_umount */
-    .value = 0
-  };
+  if (configure_umount) {
+    struct ksu_set_feature_cmd cmd = {
+      .feature_id = 1, /* INFO: kernel_umount */
+      .value = 0
+    };
 
-  /* INFO: Tell KernelSU to not umount, and let us handle it */
-  if (ioctl(ksu_fd, KSU_IOCTL_SET_FEATURE, &cmd) == -1) {
-    LOGW("Failed to ioctl KSU_IOCTL_SET_FEATURE: %s", strerror(errno));
+    /* INFO: Tell KernelSU to not umount, and let us handle it */
+    if (ioctl(ksu_fd, KSU_IOCTL_SET_FEATURE, &cmd) == -1) {
+      LOGW("Failed to ioctl KSU_IOCTL_SET_FEATURE: %s", strerror(errno));
 
-    /* INFO: Not a fatal error, just log and continue */
+      /* INFO: Not a fatal error, just log and continue */
+    }
   }
 
   struct ksu_get_hook_mode_cmd hook_mode_cmd = { 0 };

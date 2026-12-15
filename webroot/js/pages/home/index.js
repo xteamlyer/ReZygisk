@@ -29,15 +29,15 @@ async function _getVersion() {
   if (moduleProp.errno !== 0) {
     toast('Error getting state of ReZygisk!')
 
-    return;
+    return '???'
   }
 
   let version = '???'
   moduleProp.stdout.split('\n').forEach((line) => {
-    if (line.startsWith('version=')) version = line.split('=')[1]
+    if (line.startsWith('version=')) version = line.slice('version='.length).trim()
   })
 
-  return version
+  return version || '???'
 }
 
 async function _getKernelString() {
@@ -72,6 +72,7 @@ async function _updateDynamicElement(firstRun, ReZygiskState, strings) {
   const rootCss = document.querySelector(':root')
   const rz_state = document.getElementById('rz_state')
   const rz_icon_state = document.getElementById('rz_icon_state')
+  const zygote_class = document.getElementById('zygote_class')
 
   const zygote_divs = [
     document.getElementById('zygote64'),
@@ -83,15 +84,17 @@ async function _updateDynamicElement(firstRun, ReZygiskState, strings) {
     document.getElementById('zygote32_status')
   ]
 
+  if (!rz_state || !rz_icon_state || !zygote_class || !zygote_divs[0] || !zygote_divs[1] || !strings) return
+
   /* INFO: Just ensure that they won't appear unless there's info */
   zygote_divs.forEach((zygote_div) => {
     zygote_div.style.display = 'none'
   })
 
   if (ReZygiskState == null) {
-    rz_state.innerHTML = strings.unknown
+    rz_state.textContent = strings.unknown
     rz_icon_state.innerHTML = '<img class="brightc" src="assets/mark.svg">'
-    document.getElementById('zygote_class').style.display = 'none'
+    zygote_class.style.display = 'none'
     /* INFO: This hides the throbber screen */
     loading_screen.style.display = 'none'
     return;
@@ -107,14 +110,14 @@ async function _updateDynamicElement(firstRun, ReZygiskState, strings) {
 
     switch (zygote64) {
       case 1: {
-        zygote_status_divs[0].innerHTML = strings.info.zygote.injected
+        zygote_status_divs[0].textContent = strings.info.zygote.injected
 
         rzState.actuallyWorking++
 
         break
       }
-      case 0: zygote_status_divs[0].innerHTML = strings.info.zygote.notInjected; break
-      default: zygote_status_divs[0].innerHTML = strings.info.zygote.unknown
+      case 0: zygote_status_divs[0].textContent = strings.info.zygote.notInjected; break
+      default: zygote_status_divs[0].textContent = strings.info.zygote.unknown
     }
   }
 
@@ -125,34 +128,38 @@ async function _updateDynamicElement(firstRun, ReZygiskState, strings) {
 
     switch (zygote32) {
       case 1: {
-        zygote_status_divs[1].innerHTML = strings.info.zygote.injected
+        zygote_status_divs[1].textContent = strings.info.zygote.injected
 
         rzState.actuallyWorking++
 
         break
       }
-      case 0: zygote_status_divs[1].innerHTML = strings.info.zygote.notInjected; break
-      default: zygote_status_divs[1].innerHTML = strings.info.zygote.unknown
+      case 0: zygote_status_divs[1].textContent = strings.info.zygote.notInjected; break
+      default: zygote_status_divs[1].textContent = strings.info.zygote.unknown
     }
   }
 
   if (rzState.expectedWorking === 0 || rzState.actuallyWorking === 0) {
-    rz_state.innerHTML = strings.status.notWorking
-    document.getElementById('zygote_class').style.display = 'none'
+    rz_state.textContent = strings.status.notWorking
+    rootCss.style.removeProperty('--bright')
+    rz_icon_state.innerHTML = '<img class="brightc" src="assets/mark.svg">'
+    zygote_class.style.display = 'none'
   } else if (rzState.expectedWorking === rzState.actuallyWorking) {
-    rz_state.innerHTML = strings.status.ok
+    rz_state.textContent = strings.status.ok
+    zygote_class.style.display = ''
 
     rootCss.style.setProperty('--bright', '#545454')
     rz_icon_state.innerHTML = '<img class="brightc" src="assets/tick.svg">'
   } else {
-    rz_state.innerHTML = strings.status.partially
+    rz_state.textContent = strings.status.partially
+    zygote_class.style.display = ''
 
     rootCss.style.setProperty('--bright', '#766000')
     rz_icon_state.innerHTML = '<img class="brightc" src="assets/warn.svg">'
   }
 
   if (ReZygiskState.zygote === undefined) {
-    document.getElementById('zygote_class').style.display = 'none'
+    zygote_class.style.display = 'none'
   }
 }
 
@@ -161,20 +168,27 @@ export async function loadOnce() {
 }
 
 export async function loadOnceView() {
-  document.getElementById('version_code').innerHTML = await _getVersion()
-
-  document.getElementById('kernel_version_div').innerHTML = await _getKernelString()
-  document.getElementById('android_version_div').innerHTML = await _getAndroidVersion()
-
+  const version = await _getVersion()
+  const kernel = await _getKernelString()
+  const android = await _getAndroidVersion()
   const ReZygiskState = await _getReZygiskState()
-  const strings = await getStrings(whichCurrentPage())
+  const strings = await getStrings('home')
+
+  const versionEl = document.getElementById('version_code')
+  const kernelEl = document.getElementById('kernel_version_div')
+  const androidEl = document.getElementById('android_version_div')
+  const rootImplEl = document.getElementById('root_impl')
+
+  if (versionEl) versionEl.textContent = version
+  if (kernelEl) kernelEl.textContent = kernel
+  if (androidEl) androidEl.textContent = android
 
   let root_impl = ReZygiskState ? ReZygiskState.root : null
-  if (!root_impl) root_impl = strings.unknown
+  if (!root_impl) root_impl = strings ? strings.unknown : '???'
 
-  document.getElementById('root_impl').textContent = root_impl
+  if (rootImplEl) rootImplEl.textContent = root_impl
 
-  _updateDynamicElement(true, ReZygiskState, strings)
+  await _updateDynamicElement(true, ReZygiskState, strings)
 
   /* INFO: This hides the throbber screen */
   loading_screen.style.display = 'none'
@@ -182,8 +196,8 @@ export async function loadOnceView() {
 
 export async function onceViewAfterUpdate() {
   const ReZygiskState = await _getReZygiskState()
-  const strings = await getStrings(whichCurrentPage())
-  _updateDynamicElement(false, ReZygiskState, strings)
+  const strings = await getStrings('home')
+  await _updateDynamicElement(false, ReZygiskState, strings)
 }
 
 export async function load() {

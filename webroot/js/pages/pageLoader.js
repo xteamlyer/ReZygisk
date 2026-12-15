@@ -29,56 +29,25 @@ const loadedPageView = []
 let isPageTransitioning = false
 /* INFO: Direct assignment would link both arrays. We do not want that. */
 const sufferedUpdate = [ ...allPages ]
-const pageReplacements = allPages.reduce((obj, pageId) => {
-  obj[pageId] = []
-
-  return obj
-}, {})
+const rawPageHTML = {}
+let activeMiniClose = null
 
 async function loadHTML(pageId) {
-  if (miniPageRegex.test(pageId)) {
-    const miniPageIdData = miniPageRegex.exec(pageId)
-    const parentPage = miniPageIdData[1]
-    const miniPage = miniPageIdData[2]
-    return fetch(`js/pages/${parentPage}/minipage/${miniPage}/index.html`)
-      .then((response) => response.text())
-      .then((data) => {
-        return data
-      })
-      .catch(() => false)
-  } else {
-    return fetch(`js/pages/${pageId}/index.html`)
-      .then((response) => response.text())
-      .then((data) => {
-        return data
-      })
-      .catch(() => false)
-  }
+  const url = miniPageRegex.test(pageId)
+    ? (() => {
+        const [, parentPage, miniPage] = miniPageRegex.exec(pageId)
+        return `js/pages/${parentPage}/minipage/${miniPage}/index.html`
+      })()
+    : `js/pages/${pageId}/index.html`
+
+  return fetch(url)
+    .then((response) => (response.ok ? response.text() : false))
+    .catch(() => false)
 }
 
 async function hotReloadStrings(html, pageId) {
-  const strings = await getStrings(pageId)
-  if (!strings) return html
-
-  pageReplacements[pageId].forEach((replacement, i) => {
-    const key = replacement.key.slice(2, -2)
-
-    const split = key.split('.')
-    if (split.length === 1) {
-      html = html.replace(replacement.value, strings[key])
-      pageReplacements[pageId][i].value = strings[key]
-    } else {
-      let value = strings
-      split.forEach((key) => {
-        value = value[key]
-      })
-
-      html = html.replace(replacement.value, value)
-      pageReplacements[pageId][i].value = value
-    }
-  })
-
-  return html
+  const template = rawPageHTML[pageId] || html
+  return solveStrings(template, pageId)
 }
 
 async function solveStrings(html, pageId) {
@@ -88,76 +57,62 @@ async function solveStrings(html, pageId) {
   const regex = /{{(.*?)}}/g
   const matches = html.match(regex)
 
-  if (!matches) return html
+  if (matches) {
+    try {
+      matches.forEach((match) => {
+        const key = match.slice(2, -2)
 
-  try {
-    matches.forEach((match) => {
-      const key = match.slice(2, -2)
-
-      const split = key.split('.')
-      if (split.length === 1) {
-        html = html.replace(match, strings[key])
-        pageReplacements[pageId].push({ key: match, value: strings[key] })
-      } else {
+        const split = key.split('.')
         let value = strings
-        split.forEach((key) => {
-          value = value[key]
-        })
+        for (const part of split) {
+          if (value == null) break
+          value = value[part]
+        }
 
-        html = html.replace(match, value)
-        pageReplacements[pageId].push({ key: match, value: value })
-      }
-    })
-  } catch (e) {
-    toast(`Failed to load ${localStorage.getItem(`/${moduleName}/language`) || 'en_US'} strings. Entering safe mode.`)
+        if (value !== undefined) {
+          html = html.replace(match, value)
+        }
+      })
+    } catch (e) {
+      toast(`Failed to load ${localStorage.getItem(`/${moduleName}/language`) || 'en_US'} strings. Entering safe mode.`)
+    }
   }
 
   /* INFO: Perform navbar string replacement */
-  allMainPages.forEach((page) => document.getElementById(`nav_${page}_title`).innerText = strings.navbar[page])
+  allMainPages.forEach((page) => {
+    const navEl = document.getElementById(`nav_${page}_title`)
+    if (navEl && strings.navbar && strings.navbar[page]) {
+      navEl.innerText = strings.navbar[page]
+    }
+  })
 
   return html
 }
 
 async function getPageScripts(pageId) {
-  if (miniPageRegex.test(pageId)) {
-    const miniPageIdData = miniPageRegex.exec(pageId)
-    const parentPage = miniPageIdData[1]
-    const miniPage = miniPageIdData[2]
-    return fetch(`js/pages/${parentPage}/minipage/${miniPage}/pageScripts`)
-      .then((response) => response.text())
-      .then((data) => {
-        return data
-      })
-      .catch(() => false)
-  } else {
-    return fetch(`js/pages/${pageId}/pageScripts`)
-      .then((response) => response.text())
-      .then((data) => {
-        return data
-      })
-      .catch(() => false)
-  }
+  const url = miniPageRegex.test(pageId)
+    ? (() => {
+        const [, parentPage, miniPage] = miniPageRegex.exec(pageId)
+        return `js/pages/${parentPage}/minipage/${miniPage}/pageScripts`
+      })()
+    : `js/pages/${pageId}/pageScripts`
+
+  return fetch(url)
+    .then((response) => (response.ok ? response.text() : false))
+    .catch(() => false)
 }
 
 async function getPageCSS(pageId) {
-  if (miniPageRegex.test(pageId)) {
-    const miniPageIdData = miniPageRegex.exec(pageId)
-    const parentPage = miniPageIdData[1]
-    const miniPage = miniPageIdData[2]
-    return await fetch(`js/pages/${parentPage}/minipage/${miniPage}/index.css`)
-      .then((response) => response.text())
-      .then((data) => {
-        return data
-      })
-      .catch(() => false)
-  } else {
-    return fetch(`js/pages/${pageId}/index.css`)
-      .then((response) => response.text())
-      .then((data) => {
-        return data
-      })
-      .catch(() => false)
-  }
+  const url = miniPageRegex.test(pageId)
+    ? (() => {
+        const [, parentPage, miniPage] = miniPageRegex.exec(pageId)
+        return `js/pages/${parentPage}/minipage/${miniPage}/index.css`
+      })()
+    : `js/pages/${pageId}/index.css`
+
+  return fetch(url)
+    .then((response) => (response.ok ? response.text() : false))
+    .catch(() => false)
 }
 
 function importPageJS(pageId) {
@@ -195,27 +150,26 @@ function isHTMLUnused(page, pageId) {
 async function initializePage(pageId, pageSpecificContent, shouldApplyHTMLChanges = true) {
   const module = await importPageJS(pageId)
 
-  if (!sufferedUpdate.includes(pageId)) {
-    pageSpecificContent.innerHTML = await hotReloadStrings(pageSpecificContent.innerHTML, pageId)
-    if (shouldApplyHTMLChanges) applyHTMLChanges(pageSpecificContent, pageId)
-
-    module.onceViewAfterUpdate()
-
-    sufferedUpdate.push(pageId)
-  }
-
   if (!loadedPageView.includes(pageId)) {
     pageSpecificContent.innerHTML = await solveStrings(pageSpecificContent.innerHTML, pageId)
     if (shouldApplyHTMLChanges) applyHTMLChanges(pageSpecificContent, pageId)
 
-    module.loadOnceView()
+    await module.loadOnceView()
 
     loadedPageView.push(pageId)
+    if (!sufferedUpdate.includes(pageId)) sufferedUpdate.push(pageId)
+  } else if (!sufferedUpdate.includes(pageId)) {
+    pageSpecificContent.innerHTML = await hotReloadStrings(pageSpecificContent.innerHTML, pageId)
+    if (shouldApplyHTMLChanges) applyHTMLChanges(pageSpecificContent, pageId)
+
+    await module.onceViewAfterUpdate()
+
+    sufferedUpdate.push(pageId)
   } else if (shouldApplyHTMLChanges) {
     applyHTMLChanges(pageSpecificContent, pageId)
   }
 
-  module.load()
+  await module.load()
 }
 
 function unuseHTML(page, pageId, shouldRemoveListeners = true) {
@@ -253,75 +207,70 @@ function unuseHTML(page, pageId, shouldRemoveListeners = true) {
 }
 
 async function loadPages() {
-  return new Promise((resolve) => {
-    /*
-      INFO: Usually dynamic HTML leads to a lot of visual problems, which
-              can vary from missing CSS for an extremely brief moment to
-              a full page re-rendering. This is why we load all pages at
-              once and then we just switch between them.
-    */
+  /*
+    INFO: Usually dynamic HTML leads to a lot of visual problems, which
+            can vary from missing CSS for an extremely brief moment to
+            a full page re-rendering. This is why we load all pages at
+            once and then we just switch between them.
+  */
+  await Promise.all(allPages.map(async (page) => {
+    const pageHTML = await loadHTML(page)
+    if (pageHTML === false) {
+      toast('Error loading page')
+      return
+    }
+    rawPageHTML[page] = pageHTML
 
-    let amountLoaded = 0
-    allPages.forEach(async (page) => {
-      const pageHTML = await loadHTML(page)
-      if (pageHTML === false) {
-        toast('Error loading page')
+    const pageJSScripts = await getPageScripts(page)
+    if (pageJSScripts === false) {
+      toast(`Error while loading ${page} scripts`)
+      return
+    }
 
-        return;
+    const pageContent = document.getElementById('page_content')
+    const pageSpecificContent = document.createElement('div')
+    pageSpecificContent.id = `${page}_content`
+    pageSpecificContent.innerHTML = pageHTML
+    pageSpecificContent.style.display = 'none'
+    if (isMiniPage(page)) pageSpecificContent.classList.add('page_loader_mini_layer')
+
+    pageContent.appendChild(pageSpecificContent)
+    unuseHTML(pageSpecificContent, page)
+
+    const cssData = await getPageCSS(page)
+    if (cssData) {
+      const cssCode = document.createElement('style')
+      cssCode.id = `${page}_css`
+      cssCode.innerHTML = cssData
+      cssCode.media = 'not all'
+
+      head.appendChild(cssCode)
+    }
+
+    pageJSScripts.split('\n').forEach((line) => {
+      if (line.length === 0) return
+
+      const jsCode = document.createElement('script')
+      jsCode.src = line
+      jsCode.type = 'module'
+      jsCode.id = `${page}_js`
+
+      const first = document.getElementsByTagName('script')[0]
+      if (!first) {
+        head.appendChild(jsCode)
+        return
       }
 
-      const pageJSScripts = await getPageScripts(page)
-      if (pageJSScripts === false) {
-        toast(`Error while loading ${page} scripts`)
-
-        return;
-      }
-
-      const pageContent = document.getElementById('page_content')
-      const pageSpecificContent = document.createElement('div')
-      pageSpecificContent.id = `${page}_content`
-      pageSpecificContent.innerHTML = pageHTML
-      pageSpecificContent.style.display = 'none'
-      if (isMiniPage(page)) pageSpecificContent.classList.add('page_loader_mini_layer')
-
-      pageContent.appendChild(pageSpecificContent)
-      unuseHTML(pageSpecificContent, page)
-
-      const cssData = await getPageCSS(page)
-      if (cssData) {
-        const cssCode = document.createElement('style')
-        cssCode.id = `${page}_css`
-        cssCode.innerHTML = cssData
-        cssCode.media = 'not all'
-
-        head.appendChild(cssCode)
-      }
-
-      pageJSScripts.split('\n').forEach((line) => {
-        if (line.length === 0) return;
-
-        const jsCode = document.createElement('script')
-        jsCode.src = line
-        jsCode.type = 'module'
-        jsCode.id = `${page}_js`
-
-        const first = document.getElementsByTagName('script')[0]
-        if (!first) {
-          head.appendChild(jsCode)
-
-          return;
-        }
-
-        first.parentNode.insertBefore(jsCode, first)
-      })
-
-      const pageJS = importPageJS(page)
-      pageJS.then((module) => module.loadOnce())
-
-      amountLoaded++
-      if (amountLoaded === allPages.length) resolve()
+      first.parentNode.insertBefore(jsCode, first)
     })
-  })
+
+    try {
+      const module = await importPageJS(page)
+      if (module.loadOnce) await module.loadOnce()
+    } catch (err) {
+      console.error(`Failed loading JS module for ${page}:`, err)
+    }
+  }))
 }
 
 function revertHTMLUnuse(page, pageId) {
@@ -393,6 +342,8 @@ export async function loadPage(pageId) {
 
   isPageTransitioning = true
 
+  let transitionOk = false
+
   try {
     setNavbar(pageId)
 
@@ -410,6 +361,7 @@ export async function loadPage(pageId) {
       await initializePage(pageId, pageSpecificContent, targetNeedsRevert)
       pageSpecificContent.style.display = 'block'
 
+      transitionOk = true
       return true
     }
 
@@ -425,6 +377,7 @@ export async function loadPage(pageId) {
           </div>
         `
         pageSpecificContent.insertAdjacentHTML('afterbegin', minipage_header)
+        rawPageHTML[pageId] = minipage_header + (rawPageHTML[pageId] || '')
       }
 
       await initializePage(pageId, pageSpecificContent, targetNeedsRevert)
@@ -433,8 +386,9 @@ export async function loadPage(pageId) {
 
       let isClosing = false
       async function miniPageCloseListener(isClick) {
-        if (isClosing) return true
+        if (isClosing || isPageTransitioning || activeMiniClose !== miniPageCloseListener) return true
         isClosing = true
+        activeMiniClose = null
 
         if (isClick) history.back()
 
@@ -448,15 +402,20 @@ export async function loadPage(pageId) {
         return true
       }
 
-      minipage_back_icon.addEventListener('click', () => miniPageCloseListener(true), { once: true })
+      activeMiniClose = miniPageCloseListener
+      if (minipage_back_icon) {
+        minipage_back_icon.onclick = () => miniPageCloseListener(true)
+      }
       window.onceTrueEvent('popstate', () => miniPageCloseListener(false))
 
       await runMiniPageEnter(pageSpecificContent)
 
+      transitionOk = true
       return true
     }
 
     if (currentIsMiniPage) {
+      activeMiniClose = null
       history.back()
 
       /* INFO: Leaving a mini page always closes its overlay first, then opens the target page. */
@@ -479,6 +438,7 @@ export async function loadPage(pageId) {
         pageSpecificContent.style.display = 'block'
       }
 
+      transitionOk = true
       return true
     }
 
@@ -493,6 +453,7 @@ export async function loadPage(pageId) {
     unuseHTML(currentPageContent, currentPage, false)
     document.getElementById(`${currentPage}_css`).media = 'not all'
 
+    transitionOk = true
     return true
   } catch (error) {
     /* INFO: Keep transition errors visible without breaking future navigation attempts. */
@@ -503,10 +464,12 @@ export async function loadPage(pageId) {
   } finally {
     isPageTransitioning = false
 
-    if (pageId === 'home' && currentPage !== 'home')
-      history.back()
-    else if (pageId !== 'home' && currentPage === 'home')
-      history.pushState(true, '', location.pathname)
+    if (transitionOk) {
+      if (currentPage && pageId === 'home' && currentPage !== 'home')
+        history.back()
+      else if (pageId !== 'home' && currentPage === 'home')
+        history.pushState(true, '', location.pathname)
+    }
   }
 }
 
@@ -536,8 +499,11 @@ export async function loadMiniPage(miniPageId, unloadCb) {
   /* INFO: Not allow it to interact with the page, just click to close */
   page_content.style.pointerEvents = navbar_support_div.style.pointerEvents = 'none'
 
-  function cleanup(isClick) {
-    if (utils.isDivOrInsideDiv(event.target, 'minipage_content')) return;
+  let closed = false
+  function cleanup(isClick, event) {
+    if (closed) return true
+    if (isClick && event && utils.isDivOrInsideDiv(event.target, 'minipage_content')) return false
+    closed = true
 
     if (isClick) history.back()
 
@@ -555,13 +521,13 @@ export async function loadMiniPage(miniPageId, unloadCb) {
       page_content.style.transition = navbar.style.transition = null
     }, 200)
 
-    unloadCb()
+    if (unloadCb) unloadCb()
 
     return true
   }
 
-  window.onceTrueEvent('click', (event) => cleanup(true))
-  window.onceTrueEvent('popstate', () => cleanup(false))
+  window.onceTrueEvent('click', (event) => cleanup(true, event))
+  window.onceTrueEvent('popstate', () => cleanup(false, null))
 
   const minipage_content = document.getElementById('minipage_content')
   minipage_content.style.cssText = `
@@ -587,12 +553,17 @@ export async function loadMiniPage(miniPageId, unloadCb) {
 
 export async function reloadPage() {
   const pageId = whichCurrentPage()
+  const html = rawPageHTML[pageId] || await loadHTML(pageId)
+  if (!html) return
 
   const pageSpecificContent = document.getElementById(`${pageId}_content`)
-  pageSpecificContent.innerHTML = await solveStrings(await loadHTML(pageId), pageId)
+  if (!pageSpecificContent) return
+
+  pageSpecificContent.innerHTML = await solveStrings(html, pageId)
 
   const module = await importPageJS(pageId)
-  module.load()
+  if (module.onceViewAfterUpdate) await module.onceViewAfterUpdate()
+  if (module.load) await module.load()
   /* INFO: When reloading the page, due to the way the HTML is reloaded, the JavaScript
              listeners are lost, so we need to reapply them to ensure everything works. */
   utils.reapplyListeners()
@@ -600,7 +571,10 @@ export async function reloadPage() {
 
 export function getStrings(pageId, forceDefault = false) {
   return fetch(`lang/${forceDefault ? 'en_US' : (localStorage.getItem(`/${moduleName}/language`) || 'en_US')}.json`)
-    .then((response) => response.json())
+    .then((response) => {
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      return response.json()
+    })
     .then((data) => {
       return {
         ...data.pages[pageId],

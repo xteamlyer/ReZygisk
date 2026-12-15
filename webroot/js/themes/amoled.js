@@ -13,6 +13,7 @@ export function setAmoled(chooseSet) {
   rootCss.style.setProperty('--desktop-navicon', '#242424ff')
   rootCss.style.setProperty('--icon-filter', 'invert(1)')
   rootCss.style.setProperty('--button', 'var(--background)')
+  rootCss.style.setProperty('--button-enabled', '#242424')
 
   if (chooseSet) setData('amoled')
   setDarkNav()

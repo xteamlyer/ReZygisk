@@ -67,7 +67,15 @@ int dl_cb(struct dl_phdr_info *info, size_t size, void *data) {
   ElfImg *img = (ElfImg *)data;
 
   if (strstr(info->dlpi_name, img->elf)) {
-    img->base = (void *)info->dlpi_addr;
+    uintptr_t base = (uintptr_t)info->dlpi_addr;
+    for (ElfW(Half) i = 0; i < info->dlpi_phnum; i++) {
+      const ElfW(Phdr) *phdr = &info->dlpi_phdr[i];
+      if (phdr->p_type == PT_LOAD && phdr->p_offset == 0) {
+        base = (uintptr_t)info->dlpi_addr + phdr->p_vaddr;
+        break;
+      }
+    }
+    img->base = (void *)base;
 
     return 1;
   }
@@ -102,7 +110,7 @@ size_t calculate_valid_symtabs_amount(ElfImg *img) {
     }
 
     unsigned int st_type = ELF_ST_TYPE(img->symtab_start[i].st_info);
-    if ((st_type == STT_FUNC || st_type == STT_OBJECT) && img->symtab_start[i].st_size > 0 && img->symtab_start[i].st_name != 0)
+    if ((st_type == STT_FUNC || st_type == STT_OBJECT || st_type == STT_GNU_IFUNC) && img->symtab_start[i].st_size > 0 && img->symtab_start[i].st_name != 0)
       count++;
   }
 
@@ -273,9 +281,9 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
             img->symtab_offset = section_h->sh_offset;
             img->symtab_size = section_h->sh_size;
 
-            if (entsize > 0) img->symtab_count = img->symtab_size / entsize;
+            if (entsize >= sizeof(ElfW(Sym))) img->symtab_count = img->symtab_size / entsize;
             else {
-              LOGW("Section %s has zero sh_entsize", sname);
+              LOGW("Section %s has invalid sh_entsize %zu", sname, entsize);
               img->symtab_count = 0;
             }
 
@@ -322,7 +330,7 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
             uint32_t shift2 = d_buf[3];
 
             size_t rem = section_h->sh_size - 4 * sizeof(ElfW(Word));
-            bool ok = nbuckets > 0 && bloom_size > 0 &&
+            bool ok = nbuckets > 0 && bloom_size > 0 && shift2 < 32 &&
                       (size_t)bloom_size <= rem / sizeof(uintptr_t);
             if (ok) {
               rem -= (size_t)bloom_size * sizeof(uintptr_t);
@@ -487,7 +495,7 @@ bool _load_symtabs(ElfImg *img) {
     ElfW(Sym) *current_sym = &img->symtab_start[pos];
     unsigned int st_type = ELF_ST_TYPE(current_sym->st_info);
 
-    if ((st_type == STT_FUNC || st_type == STT_OBJECT) && current_sym->st_size > 0 && current_sym->st_name != 0) {
+    if ((st_type == STT_FUNC || st_type == STT_OBJECT || st_type == STT_GNU_IFUNC) && current_sym->st_size > 0 && current_sym->st_name != 0) {
       const char *st_name = symtab_strings + current_sym->st_name;
       if (!st_name)
         continue;
@@ -536,7 +544,7 @@ ElfW(Addr) GnuLookup(ElfImg *restrict img, const char *name, uint32_t hash, unsi
     return 0;
   }
 
-  if (!img->dynsym || img->dynsym->sh_entsize == 0 || !img->strtab) {
+  if (!img->dynsym || img->dynsym->sh_entsize < sizeof(ElfW(Sym)) || !img->strtab) {
     return 0;
   }
 
@@ -594,7 +602,7 @@ ElfW(Addr) GnuLookup(ElfImg *restrict img, const char *name, uint32_t hash, unsi
 }
 
 ElfW(Addr) ElfLookup(ElfImg *restrict img, const char *restrict name, uint32_t hash, unsigned char *sym_type) {
-  if (img->nbucket_ == 0 || img->nchain_ == 0 || !img->bucket_ || !img->chain_ || !img->dynsym || img->dynsym->sh_entsize == 0 ||
+  if (img->nbucket_ == 0 || img->nchain_ == 0 || !img->bucket_ || !img->chain_ || !img->dynsym || img->dynsym->sh_entsize < sizeof(ElfW(Sym)) ||
       !img->dynsym_start || !img->strtab || !img->strtab_start)
     return 0;
 

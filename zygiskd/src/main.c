@@ -41,7 +41,7 @@ int main(int argc, char *argv[]) {
     }
 
     else if (strcmp(argv[1], "root") == 0) {
-      root_impls_setup();
+      root_impls_setup(false);
 
       struct root_impl impl;
       get_impl(&impl);
@@ -67,7 +67,7 @@ int main(int argc, char *argv[]) {
 
     return 1;
   }
-  root_impls_setup();
+  root_impls_setup(true);
   zygiskd_start(argv);
 
   return 0;

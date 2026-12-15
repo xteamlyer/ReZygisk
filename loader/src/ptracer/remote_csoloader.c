@@ -494,10 +494,18 @@ static bool resolve_symbol_addr(int fd, const struct elf_dyn_info *info,
                                 struct maps_info *local_map, struct maps_info *remote_map,
                                 const char *const *needed_paths, struct reloc_sym_cache *cache,
                                 uintptr_t load_bias, size_t sym_idx, uintptr_t *out_addr) {
+  if (sym_idx >= info->nsyms) return false;
+
   ElfW(Sym) sym;
 
   if (!read_exact_at(fd, &sym, sizeof(sym), info->symtab_off + (off_t)(sym_idx * info->syment)))
     return false;
+
+  if (sym.st_shndx == SHN_ABS) {
+    *out_addr = (uintptr_t)sym.st_value;
+
+    return true;
+  }
 
   /* INFO: Defined symbol - use load_bias + value */
   if (sym.st_shndx != SHN_UNDEF) {
@@ -614,7 +622,7 @@ static bool apply_rela_section(int pid, int fd, const struct elf_dyn_info *info,
     #else
       (void) info; (void) local_map; (void) remote_map; (void) sym; (void) type; (void) needed_paths; (void) cache;
 
-      if (type == 0) value = (ElfW(Addr))load_bias + (ElfW(Addr))r.r_addend;
+      if (type == 0) continue;
       else {
         LOGE("Unsupported RELA type %u", type);
 
@@ -984,9 +992,22 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
   }
 
   for (size_t i = 0; i < segs_count; i++) {
+    int prot = segs[i].final_prot;
+    uintptr_t cur_start = segs[i].addr;
+    uintptr_t cur_end = cur_start + segs[i].len;
+
+    for (size_t j = 0; j < segs_count; j++) {
+      if (j == i) continue;
+      uintptr_t o_start = segs[j].addr;
+      uintptr_t o_end = o_start + segs[j].len;
+      if (cur_start < o_end && o_start < cur_end) {
+        prot |= segs[j].final_prot;
+      }
+    }
+
     args[0] = (long)segs[i].addr;
     args[1] = (long)segs[i].len;
-    args[2] = segs[i].final_prot;
+    args[2] = prot;
 
     long mp_ret = remote_syscall(pid, regs, syscall_gadget, SYS_mprotect, args, 3);
     if (mp_ret < 0) {

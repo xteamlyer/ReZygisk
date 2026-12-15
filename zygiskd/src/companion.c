@@ -57,6 +57,7 @@ void *entry_thread(void *arg) {
   if (fstat(fd, &st0) == -1) {
     LOGE(" - Failed to get initial client fd stats: %s", strerror(errno));
 
+    if (errno != EBADF) close(fd);
     free(args);
 
     return NULL;
