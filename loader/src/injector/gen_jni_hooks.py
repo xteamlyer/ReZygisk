@@ -320,43 +320,35 @@ with open('jni_hooks.h', 'w') as f:
 static void do_hook_zygote(JNIEnv *env) {
   const char *clz = "com/android/internal/os/Zygote";
 
-  JNINativeMethod hooks[3];
-  int hooks_count = 0;
-
   int fork_specialize_methods_count = sizeof(nativeForkAndSpecialize_methods) / sizeof(nativeForkAndSpecialize_methods[0]);
-  hook_jni_methods(env, clz, nativeForkAndSpecialize_methods, fork_specialize_methods_count);
+  hook_jni_methods_internal(env, clz, nativeForkAndSpecialize_methods, fork_specialize_methods_count, true);
   for (int i = 0; i < fork_specialize_methods_count; i++) {
     if (!nativeForkAndSpecialize_methods[i].fnPtr) continue;
 
     nativeForkAndSpecialize_orig = nativeForkAndSpecialize_methods[i].fnPtr;
-    hooks[hooks_count++] = nativeForkAndSpecialize_methods[i];
 
     break;
   }
 
   int specialize_methods_count = sizeof(nativeSpecializeAppProcess_methods) / sizeof(nativeSpecializeAppProcess_methods[0]);
-  hook_jni_methods(env, clz, nativeSpecializeAppProcess_methods, specialize_methods_count);
+  hook_jni_methods_internal(env, clz, nativeSpecializeAppProcess_methods, specialize_methods_count, true);
   for (int i = 0; i < specialize_methods_count; i++) {
     if (!nativeSpecializeAppProcess_methods[i].fnPtr) continue;
 
     nativeSpecializeAppProcess_orig = nativeSpecializeAppProcess_methods[i].fnPtr;
-    hooks[hooks_count++] = nativeSpecializeAppProcess_methods[i];
 
     break;
   }
 
   int server_methods_count = sizeof(nativeForkSystemServer_methods) / sizeof(nativeForkSystemServer_methods[0]);
-  hook_jni_methods(env, clz, nativeForkSystemServer_methods, server_methods_count);
+  hook_jni_methods_internal(env, clz, nativeForkSystemServer_methods, server_methods_count, true);
   for (int i = 0; i < server_methods_count; i++) {
     if (!nativeForkSystemServer_methods[i].fnPtr) continue;
 
     nativeForkSystemServer_orig = nativeForkSystemServer_methods[i].fnPtr;
-    hooks[hooks_count++] = nativeForkSystemServer_methods[i];
 
     break;
   }
-
-  jni_hook_list_add(clz, hooks, hooks_count);
 }
 
 #endif /* JNI_HOOKS_H */

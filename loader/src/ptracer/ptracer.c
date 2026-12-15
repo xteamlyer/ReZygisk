@@ -257,7 +257,8 @@ bool trace_zygote(int pid, bool tango_flag) {
     if (WIFSTOPPED(status) && (status >> 16) == 0) {
       int sig = WSTOPSIG(status);
       if (sig != SIGSEGV && sig != SIGBUS && sig != SIGILL && sig != SIGABRT && sig != SIGFPE) {
-        if (ptrace(PTRACE_CONT, pid, 0, sig) == -1) {
+        int fwd = (sig == SIGSTOP || sig == SIGTSTP || sig == SIGTTIN || sig == SIGTTOU) ? 0 : sig;
+        if (ptrace(PTRACE_CONT, pid, 0, fwd) == -1) {
           PLOGE("cont forward signal");
           return false;
         }

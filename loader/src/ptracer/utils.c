@@ -924,7 +924,8 @@ bool wait_for_ptrace_syscall_stop(int pid, int *status) {
     if (stop_event == 0 && stop_sig != SIGSEGV && stop_sig != SIGBUS &&
         stop_sig != SIGILL && stop_sig != SIGABRT && stop_sig != SIGFPE) {
       if (step_retries++ < 16) {
-        if (ptrace(PTRACE_SYSCALL, pid, 0, stop_sig) == -1) {
+        int fwd = (stop_sig == SIGSTOP || stop_sig == SIGTSTP || stop_sig == SIGTTIN || stop_sig == SIGTTOU) ? 0 : stop_sig;
+        if (ptrace(PTRACE_SYSCALL, pid, 0, fwd) == -1) {
           PLOGE("PTRACE_SYSCALL forward signal");
           return false;
         }

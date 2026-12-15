@@ -55,9 +55,10 @@ void *entry_thread(void *arg) {
 
   struct stat st0 = { 0 };
   if (fstat(fd, &st0) == -1) {
-    LOGE(" - Failed to get initial client fd stats: %s", strerror(errno));
+    int saved_errno = errno;
+    LOGE(" - Failed to get initial client fd stats: %s", strerror(saved_errno));
 
-    if (errno != EBADF) close(fd);
+    if (saved_errno != EBADF) close(fd);
     free(args);
 
     return NULL;

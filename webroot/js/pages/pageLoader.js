@@ -406,7 +406,12 @@ export async function loadPage(pageId) {
       if (minipage_back_icon) {
         minipage_back_icon.onclick = () => miniPageCloseListener(true)
       }
-      window.onceTrueEvent('popstate', () => miniPageCloseListener(false))
+      window.onceTrueEvent('popstate', () => {
+        if (activeMiniClose !== miniPageCloseListener) return true
+        if (isPageTransitioning) return false
+        miniPageCloseListener(false)
+        return true
+      })
 
       await runMiniPageEnter(pageSpecificContent)
 

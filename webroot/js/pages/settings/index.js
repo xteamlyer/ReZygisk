@@ -29,7 +29,13 @@ export async function load() {
   if (!webui_config) {
     localStorage.setItem('/ReZygisk/webui_config', JSON.stringify(ConfigState))
   } else {
-    ConfigState = JSON.parse(webui_config)
+    try {
+      const parsed = JSON.parse(webui_config)
+      if (parsed && typeof parsed === 'object') ConfigState = { ...ConfigState, ...parsed }
+      else _writeState(ConfigState)
+    } catch {
+      _writeState(ConfigState)
+    }
   }
 
   utils.addListener(document.getElementById('lang_page_toggle'), 'click', () => {
@@ -60,15 +66,17 @@ export async function load() {
     ConfigState.enableSystemFont = !ConfigState.enableSystemFont
 
     if (ConfigState.enableSystemFont) {
-      const headTag = document.getElementsByTagName('head')[0]
-      const styleTag = document.createElement('style')
+      if (!document.getElementById('font-tag')) {
+        const headTag = document.getElementsByTagName('head')[0]
+        const styleTag = document.createElement('style')
 
-      styleTag.id = 'font-tag'
-      headTag.appendChild(styleTag)
-      styleTag.innerHTML = `
-        :root {
-          --font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, 'Open Sans', 'Helvetica Neue', sans-serif
-        }`
+        styleTag.id = 'font-tag'
+        headTag.appendChild(styleTag)
+        styleTag.innerHTML = `
+          :root {
+            --font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, 'Open Sans', 'Helvetica Neue', sans-serif
+          }`
+      }
     } else {
       const fontTag = document.getElementById('font-tag')
       if (fontTag) fontTag.remove()

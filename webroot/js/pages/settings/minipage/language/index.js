@@ -1,6 +1,6 @@
 import { exec, toast } from '../../../../kernelsu.js'
 
-import { loadPage, setLanguage, reloadPage } from '../../../pageLoader.js'
+import { loadPage, setLanguage } from '../../../pageLoader.js'
 
 let availableLanguages = [ -1 /* INFO: To tell we haven't checked yet */ ]
 
@@ -74,7 +74,7 @@ export async function loadOnceView() {
 }
 
 export async function onceViewAfterUpdate() {
-
+  return loadOnceView()
 }
 
 export async function load() {
@@ -93,6 +93,5 @@ export async function load() {
     else main_html.setAttribute('dir', 'ltr')
 
     await loadPage('settings')
-    await reloadPage()
   }
 }

@@ -1165,7 +1165,13 @@ static bool prepare_environment(void) {
 
   char abi32_prop[PROP_VALUE_MAX] = { 0 };
   __system_property_get("ro.product.cpu.abilist32", abi32_prop);
-  bool has_active_tango = has_32 && abi32_prop[0] != '\0' && (access("/system_ext/bin/tango_translator", X_OK) == 0);
+  char sys_abi_prop[PROP_VALUE_MAX] = { 0 };
+  __system_property_get("ro.system.product.cpu.abilist", sys_abi_prop);
+  bool has_32_abi = abi32_prop[0] != '\0' ||
+                    strstr(sys_abi_prop, "armeabi") != NULL ||
+                    strstr(sys_abi_prop, "x86,") != NULL ||
+                    strcmp(sys_abi_prop, "x86") == 0;
+  bool has_active_tango = has_32 && has_32_abi && (access("/system_ext/bin/tango_translator", X_OK) == 0);
 
   if (zygote_prop[0] != '\0') {
     expect_zygote64 = has_64 && (strstr(zygote_prop, "64") != NULL);

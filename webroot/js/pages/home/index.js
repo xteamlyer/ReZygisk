@@ -195,9 +195,7 @@ export async function loadOnceView() {
 }
 
 export async function onceViewAfterUpdate() {
-  const ReZygiskState = await _getReZygiskState()
-  const strings = await getStrings('home')
-  await _updateDynamicElement(false, ReZygiskState, strings)
+  return loadOnceView()
 }
 
 export async function load() {

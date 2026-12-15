@@ -134,6 +134,7 @@ struct plt_hook_entry {
   const char *symbol;
   void *new_func;
   void **backup;
+  uint32_t group_id;
 };
 
 struct jni_hook_entry {
@@ -165,7 +166,7 @@ static bool hooked_reopen_file = false;
 static bool hooked_setstacksize = false;
 
 /* INFO: Helper function to add to PLT hook list */
-static bool plt_hook_list_add(const char *lib_path, const char *symbol, void *new_func, void **backup) {
+static bool plt_hook_list_add(const char *lib_path, const char *symbol, void *new_func, void **backup, uint32_t group_id) {
   struct plt_hook_entry *new_plt_hook_list = realloc(plt_hook_list, (plt_hook_list_count + 1) * sizeof(struct plt_hook_entry));
   if (!new_plt_hook_list) {
     LOGE("Failed to reallocate buffer for PLT hook list");
@@ -178,6 +179,7 @@ static bool plt_hook_list_add(const char *lib_path, const char *symbol, void *ne
   plt_hook_list[plt_hook_list_count].symbol = symbol;
   plt_hook_list[plt_hook_list_count].new_func = new_func;
   plt_hook_list[plt_hook_list_count].backup = backup;
+  plt_hook_list[plt_hook_list_count].group_id = group_id;
   plt_hook_list_count++;
 
   return true;
@@ -426,9 +428,9 @@ static bool stash_art_page(uintptr_t addr) {
     uintptr_t guard = pagesize * 257;
 
     if (stack_limit.rlim_cur < (rlim_t)sp_page && sp_page - (uintptr_t)stack_limit.rlim_cur > guard) {
-      uintptr_t hint = sp_page - (uintptr_t)stack_limit.rlim_cur - guard;
+      uintptr_t hint = (sp_page - (uintptr_t)stack_limit.rlim_cur - guard) & ~(pagesize - 1);
       uintptr_t lowest = 0;
-      while (hint > lowest) {
+      for (int tries = 0; tries < 256 && hint > lowest; tries++) {
         void *base = mmap((void *)hint, pagesize, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (base == MAP_FAILED) break;
 
@@ -699,6 +701,7 @@ struct dl_v4_register_ctx {
   const char *symbol;
   void *fn;
   void **backup;
+  uint32_t group_id;
   size_t matched;
 };
 
@@ -722,7 +725,7 @@ static void register_v4_match(struct dl_v4_register_ctx *ctx, const char *lib_pa
     return;
   }
 
-  if (!plt_hook_list_add(lib_path_copy, symbol_copy, ctx->fn, ctx->backup)) {
+  if (!plt_hook_list_add(lib_path_copy, symbol_copy, ctx->fn, ctx->backup, ctx->group_id)) {
     LOGE("Failed to add plt_hook entry for %s in %s", ctx->symbol, lib_path_copy);
     free(lib_path_copy);
     free(symbol_copy);
@@ -1053,17 +1056,21 @@ static bool api_plt_hook_commit(void) {
   return !any_failed;
 }
 
+static uint32_t next_v4_group_id = 1;
+
 static void api_plt_hook_register_v4(dev_t dev, ino_t inode, const char *symbol, void *fn, void **backup) {
   if (!g_ctx || !symbol || !fn || (dev == 0 && inode == 0)) return;
 
   pthread_mutex_lock(&g_ctx->hook_info_lock);
 
+  uint32_t group_id = next_v4_group_id++;
   struct dl_v4_register_ctx ctx = {
     .dev = dev,
     .ino = inode,
     .symbol = symbol,
     .fn = fn,
     .backup = backup,
+    .group_id = group_id,
     .matched = 0
   };
 
@@ -1104,13 +1111,28 @@ static bool api_plt_hook_commit_v4(void) {
   pthread_mutex_lock(&g_ctx->hook_info_lock);
 
   bool any_failed = false;
-  for (size_t i = 0; i < plt_hook_list_count; i++) {
-    struct plt_hook_entry *entry = &plt_hook_list[i];
-    if (!plti_add_hook(&plti_ctx, entry->lib_path, entry->symbol, entry->new_func, entry->backup)) {
-      LOGE("Failed to register plt_hook \"%s\" in %s with PLTI", entry->symbol, entry->lib_path);
+  size_t i = 0;
+  while (i < plt_hook_list_count) {
+    uint32_t gid = plt_hook_list[i].group_id;
+    bool group_ok = false;
 
+    size_t j = i;
+    while (j < plt_hook_list_count && plt_hook_list[j].group_id == gid) {
+      struct plt_hook_entry *entry = &plt_hook_list[j];
+      if (plti_add_hook(&plti_ctx, entry->lib_path, entry->symbol, entry->new_func, entry->backup)) {
+        group_ok = true;
+      } else {
+        LOGD("plt_hook \"%s\" not registered in %s", entry->symbol, entry->lib_path);
+      }
+      j++;
+    }
+
+    if (!group_ok) {
+      LOGE("Failed to register plt_hook \"%s\" with PLTI", plt_hook_list[i].symbol);
       any_failed = true;
     }
+
+    i = j;
   }
 
   if (plt_hook_list) {

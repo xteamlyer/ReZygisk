@@ -593,7 +593,9 @@ static bool apply_rela_section(int pid, int fd, const struct elf_dyn_info *info,
     ElfW(Addr) value = 0;
 
     #if defined(__aarch64__)
-      if (type == R_AARCH64_RELATIVE) {
+      if (type == R_AARCH64_NONE) {
+        continue;
+      } else if (type == R_AARCH64_RELATIVE) {
         value = (ElfW(Addr))load_bias + (ElfW(Addr))r.r_addend;
       } else if (type == R_AARCH64_GLOB_DAT || type == R_AARCH64_JUMP_SLOT || type == R_AARCH64_ABS64) {
         uintptr_t sym_addr = 0;
@@ -607,7 +609,9 @@ static bool apply_rela_section(int pid, int fd, const struct elf_dyn_info *info,
         return false;
       }
     #elif defined(__x86_64__)
-      if (type == R_X86_64_RELATIVE) {
+      if (type == R_X86_64_NONE) {
+        continue;
+      } else if (type == R_X86_64_RELATIVE) {
         value = (ElfW(Addr))load_bias + (ElfW(Addr))r.r_addend;
       } else if (type == R_X86_64_GLOB_DAT || type == R_X86_64_JUMP_SLOT || type == R_X86_64_64) {
         uintptr_t sym_addr = 0;
@@ -654,7 +658,9 @@ static bool apply_rel_section(int pid, int fd, const struct elf_dyn_info *info,
     ElfW(Addr) value = 0;
 
     #if defined(__arm__)
-      if (type == R_ARM_RELATIVE) {
+      if (type == R_ARM_NONE) {
+        continue;
+      } else if (type == R_ARM_RELATIVE) {
         if (!read_remote_addr(pid, target, &addend)) return false;
 
         value = (ElfW(Addr))load_bias + addend;
@@ -677,7 +683,9 @@ static bool apply_rel_section(int pid, int fd, const struct elf_dyn_info *info,
         return false;
       }
     #elif defined(__i386__)
-      if (type == R_386_RELATIVE) {
+      if (type == R_386_NONE) {
+        continue;
+      } else if (type == R_386_RELATIVE) {
         if (!read_remote_addr(pid, target, &addend)) return false;
 
         value = (ElfW(Addr))load_bias + addend;
@@ -992,27 +1000,37 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
   }
 
   for (size_t i = 0; i < segs_count; i++) {
-    int prot = segs[i].final_prot;
-    uintptr_t cur_start = segs[i].addr;
-    uintptr_t cur_end = cur_start + segs[i].len;
-
-    for (size_t j = 0; j < segs_count; j++) {
-      if (j == i) continue;
-      uintptr_t o_start = segs[j].addr;
-      uintptr_t o_end = o_start + segs[j].len;
-      if (cur_start < o_end && o_start < cur_end) {
-        prot |= segs[j].final_prot;
-      }
-    }
-
     args[0] = (long)segs[i].addr;
     args[1] = (long)segs[i].len;
-    args[2] = prot;
+    args[2] = segs[i].final_prot;
 
     long mp_ret = remote_syscall(pid, regs, syscall_gadget, SYS_mprotect, args, 3);
     if (mp_ret < 0) {
       LOGE("Failed to set final protections for segment at %p: %ld", (void *)segs[i].addr, mp_ret);
       goto fail;
+    }
+  }
+
+  /* INFO: Restore combined protections only on pages shared by adjacent PT_LOAD segments. */
+  for (size_t i = 0; i < segs_count; i++) {
+    uintptr_t a_start = segs[i].addr;
+    uintptr_t a_end = a_start + segs[i].len;
+    for (size_t j = i + 1; j < segs_count; j++) {
+      uintptr_t b_start = segs[j].addr;
+      uintptr_t b_end = b_start + segs[j].len;
+      uintptr_t ov_start = a_start > b_start ? a_start : b_start;
+      uintptr_t ov_end = a_end < b_end ? a_end : b_end;
+      if (ov_start >= ov_end) continue;
+
+      args[0] = (long)ov_start;
+      args[1] = (long)(ov_end - ov_start);
+      args[2] = segs[i].final_prot | segs[j].final_prot;
+
+      long mp_ret = remote_syscall(pid, regs, syscall_gadget, SYS_mprotect, args, 3);
+      if (mp_ret < 0) {
+        LOGE("Failed to set overlap protections at %p: %ld", (void *)ov_start, mp_ret);
+        goto fail;
+      }
     }
   }
 
