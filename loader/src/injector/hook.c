@@ -1538,6 +1538,7 @@ static void rz_app_specialize_pre(struct zygisk_context *ctx) {
 
       (*ctx->env)->ReleaseStringUTFChars(ctx->env, *ctx->args.app->app_data_dir, data_dir);
     } else {
+      if ((*ctx->env)->ExceptionCheck(ctx->env)) (*ctx->env)->ExceptionClear(ctx->env);
       LOGE("Failed to get app data directory");
     }
   }

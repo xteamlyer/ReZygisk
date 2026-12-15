@@ -407,7 +407,8 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
         }
       }
     }
-  } else if (hash_vaddr) {
+  }
+  if (out->nsyms == 0 && hash_vaddr) {
     off_t hash_off = 0;
     if (vaddr_to_offset(phdr, eh->e_phnum, hash_vaddr, &hash_off)) {
       uint32_t hdr[2] = { 0 };

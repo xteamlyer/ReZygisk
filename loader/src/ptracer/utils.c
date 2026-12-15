@@ -18,6 +18,7 @@
 #include <sys/stat.h>
 
 #include "elf_util.h"
+#include "socket_utils.h"
 
 #include "utils.h"
 
@@ -529,7 +530,7 @@ bool find_jump_slot_got_offset(const char *elf_path, const char *symbol, uintptr
   }
 
   ElfW(Ehdr) eh;
-  if (pread(fd, &eh, sizeof(eh), 0) != (ssize_t)sizeof(eh)) {
+  if (read_loop_offset(fd, &eh, sizeof(eh), 0) != (ssize_t)sizeof(eh)) {
     LOGE("Failed to read ELF header");
 
     close(fd);
@@ -537,7 +538,8 @@ bool find_jump_slot_got_offset(const char *elf_path, const char *symbol, uintptr
     return false;
   }
 
-  if (memcmp(eh.e_ident, ELFMAG, SELFMAG) != 0 || eh.e_ident[EI_CLASS] != EXPECTED_ELFCLASS || eh.e_phnum == 0) {
+  if (memcmp(eh.e_ident, ELFMAG, SELFMAG) != 0 || eh.e_ident[EI_CLASS] != EXPECTED_ELFCLASS ||
+      eh.e_phnum == 0 || eh.e_phentsize != sizeof(ElfW(Phdr))) {
     LOGE("Invalid ELF header in %s", elf_path);
 
     close(fd);
@@ -554,7 +556,7 @@ bool find_jump_slot_got_offset(const char *elf_path, const char *symbol, uintptr
     return false;
   }
 
-  if (pread(fd, phdr, sizeof(ElfW(Phdr)) * eh.e_phnum, eh.e_phoff) != (ssize_t)(sizeof(ElfW(Phdr)) * eh.e_phnum)) {
+  if (read_loop_offset(fd, phdr, sizeof(ElfW(Phdr)) * eh.e_phnum, eh.e_phoff) != (ssize_t)(sizeof(ElfW(Phdr)) * eh.e_phnum)) {
     LOGE("Failed to read program headers");
 
     free(phdr);
@@ -608,7 +610,7 @@ bool find_jump_slot_got_offset(const char *elf_path, const char *symbol, uintptr
     return false;
   }
 
-  if (pread(fd, dyn, dyn_count * sizeof(ElfW(Dyn)), dyn_off) != (ssize_t)(dyn_count * sizeof(ElfW(Dyn)))) {
+  if (read_loop_offset(fd, dyn, dyn_count * sizeof(ElfW(Dyn)), dyn_off) != (ssize_t)(dyn_count * sizeof(ElfW(Dyn)))) {
     LOGE("Failed to read dynamic section in %s", elf_path);
 
     free(dyn);
@@ -622,6 +624,7 @@ bool find_jump_slot_got_offset(const char *elf_path, const char *symbol, uintptr
   ElfW(Addr) jmprel = 0, symtab = 0, strtab = 0;
   ElfW(Word) pltrelsz = 0, pltrel = 0;
   for (size_t i = 0; i < dyn_count; i++) {
+    if (dyn[i].d_tag == DT_NULL) break;
     switch (dyn[i].d_tag) {
       case DT_JMPREL: jmprel = dyn[i].d_un.d_ptr; break;
       case DT_PLTRELSZ: pltrelsz = dyn[i].d_un.d_val; break;
@@ -667,7 +670,7 @@ bool find_jump_slot_got_offset(const char *elf_path, const char *symbol, uintptr
 
     if (pltrel == DT_REL) {
       ElfW(Rel) rel;
-      if (pread(fd, &rel, sizeof(rel), rel_off + (off_t)(i * sizeof(rel))) != (ssize_t)sizeof(rel)) {
+      if (read_loop_offset(fd, &rel, sizeof(rel), rel_off + (off_t)(i * sizeof(rel))) != (ssize_t)sizeof(rel)) {
         LOGE("Failed to read relocation entry at index %zu in %s", i, elf_path);
 
         break;
@@ -678,7 +681,7 @@ bool find_jump_slot_got_offset(const char *elf_path, const char *symbol, uintptr
       sym_index = ELFW_R_SYM(rel.r_info);
     } else {
       ElfW(Rela) rela;
-      if (pread(fd, &rela, sizeof(rela), rel_off + (off_t)(i * sizeof(rela))) != (ssize_t)sizeof(rela)) {
+      if (read_loop_offset(fd, &rela, sizeof(rela), rel_off + (off_t)(i * sizeof(rela))) != (ssize_t)sizeof(rela)) {
         LOGE("Failed to read relocation entry at index %zu in %s", i, elf_path);
 
         break;
@@ -692,7 +695,7 @@ bool find_jump_slot_got_offset(const char *elf_path, const char *symbol, uintptr
     if (r_info_type != TARGET_JUMP_SLOT) continue;
 
     ElfW(Sym) sym;
-    if (pread(fd, &sym, sizeof(sym), sym_off + (off_t)(sym_index * sizeof(sym))) != (ssize_t)sizeof(sym)) {
+    if (read_loop_offset(fd, &sym, sizeof(sym), sym_off + (off_t)(sym_index * sizeof(sym))) != (ssize_t)sizeof(sym)) {
       LOGE("Failed to read symbol at index %zu in %s", (size_t)sym_index, elf_path);
 
       break;
@@ -701,7 +704,7 @@ bool find_jump_slot_got_offset(const char *elf_path, const char *symbol, uintptr
     if (sym.st_name == 0) continue;
 
     char name[128] = { 0 };
-    if (pread(fd, name, sizeof(name) - 1, str_off + (off_t)sym.st_name) <= 0) {
+    if (read_loop_offset(fd, name, sizeof(name) - 1, str_off + (off_t)sym.st_name) <= 0) {
       LOGE("Failed to read symbol name at index %zu in %s", (size_t)sym_index, elf_path);
 
       break;

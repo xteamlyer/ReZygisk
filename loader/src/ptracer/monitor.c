@@ -834,7 +834,8 @@ static void sigchld_listener_callback(void) {
                 }
                 if (!WIFSTOPPED(sigchld_status) || STOPPED_WITH(SIGSTOP, 0)) break;
 
-                int fwd = (WPTEVENT(sigchld_status) == 0) ? WSTOPSIG(sigchld_status) : 0;
+                int sig = (WPTEVENT(sigchld_status) == 0) ? WSTOPSIG(sigchld_status) : 0;
+                int fwd = (sig == SIGSTOP || sig == SIGTSTP || sig == SIGTTIN || sig == SIGTTOU) ? 0 : sig;
                 ptrace(PTRACE_CONT, pid, 0, fwd);
               }
 
@@ -890,7 +891,8 @@ static void sigchld_listener_callback(void) {
           }
         } else if (WIFSTOPPED(sigchld_status)) {
           /* INFO: Forward non-exec stops without dropping pre-exec tracking */
-          int stop_sig = (WPTEVENT(sigchld_status) == 0) ? WSTOPSIG(sigchld_status) : 0;
+          int sig = (WPTEVENT(sigchld_status) == 0) ? WSTOPSIG(sigchld_status) : 0;
+          int stop_sig = (sig == SIGSTOP || sig == SIGTSTP || sig == SIGTTIN || sig == SIGTTOU) ? 0 : sig;
           ptrace(PTRACE_CONT, pid, 0, stop_sig);
         } else {
           /* INFO: Process exited or was signaled before exec */

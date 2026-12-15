@@ -130,11 +130,11 @@ if [ "$SUPPORTS_32BIT" != true ] && [ "$SUPPORTS_64BIT" != true ]; then
 fi
 
 if [ "$SUPPORTS_32BIT" = true ]; then
-  mkdir "$MODPATH/lib"
+  mkdir -p "$MODPATH/lib"
 fi
 
 if [ "$SUPPORTS_64BIT" = true ]; then
-  mkdir "$MODPATH/lib64"
+  mkdir -p "$MODPATH/lib64"
 fi
 
 if [ "$ARCH" = "x86" ] || [ "$ARCH" = "x64" ]; then
@@ -194,8 +194,9 @@ if [ "$SUPPORTS_64BIT" = true ]; then
   set_perm_recursive "$MODPATH/lib64" 0 0 0755 0644 u:object_r:system_lib_file:s0
 fi
 
+extract "$ZIPFILE" 'rezygisk.sh' "$TMPDIR"
 mkdir -p /data/adb/service.d
-extract "$ZIPFILE" 'rezygisk.sh' "/data/adb/service.d/"
+mv "$TMPDIR/rezygisk.sh" "/data/adb/service.d/rezygisk.sh"
 chmod +x "/data/adb/service.d/rezygisk.sh"
 
 # If Huawei's Maple is enabled, system_server is created with a special way which is out of Zygisk's control

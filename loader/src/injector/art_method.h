@@ -43,6 +43,7 @@ static inline bool amethod_init(JNIEnv *env) {
   if (!throwable) {
     LOGE("Failed to found Throwable");
 
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
     if (clazz) (*env)->DeleteLocalRef(env, clazz);
 
     return false;
@@ -52,6 +53,7 @@ static inline bool amethod_init(JNIEnv *env) {
   if (!clz) {
     LOGE("Failed to found Class");
 
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
     if (clazz) (*env)->DeleteLocalRef(env, clazz);
     (*env)->DeleteLocalRef(env, throwable);
 
@@ -81,10 +83,14 @@ static inline bool amethod_init(JNIEnv *env) {
   }
 
   jobject first_ctor = (*env)->GetObjectArrayElement(env, constructors, 0);
+  if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
   jobject second_ctor = (*env)->GetObjectArrayElement(env, constructors, 1);
+  if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
 
   uintptr_t first = first_ctor ? (uintptr_t)amethod_from_reflected_method(env, first_ctor) : 0;
+  if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
   uintptr_t second = second_ctor ? (uintptr_t)amethod_from_reflected_method(env, second_ctor) : 0;
+  if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
 
   if (first_ctor) (*env)->DeleteLocalRef(env, first_ctor);
   if (second_ctor) (*env)->DeleteLocalRef(env, second_ctor);
