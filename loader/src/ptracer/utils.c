@@ -865,7 +865,8 @@ bool ptrace_poke_uintptr(pid_t pid, uintptr_t addr, uintptr_t value) {
 #endif
 
 bool wait_for_ptrace_syscall_stop(int pid, int *status) {
-  int step_retries = 0;
+  int stop_retries = 0;
+  int sig_retries = 0;
   while (1) {
     pid_t waited = waitpid(pid, status, __WALL);
     if (waited == -1) {
@@ -892,7 +893,7 @@ bool wait_for_ptrace_syscall_stop(int pid, int *status) {
 
     if (((stop_sig == SIGSTOP || stop_sig == SIGTRAP) && stop_event == PTRACE_EVENT_STOP) ||
         (stop_sig == SIGCONT && stop_event == 0)) {
-      if (step_retries++ >= 4) {
+      if (stop_retries++ >= 4) {
         char status_str[64];
         parse_status(*status, status_str, sizeof(status_str));
         LOGE("Remote syscall stuck in ptrace-stop: %s", status_str);
@@ -900,7 +901,7 @@ bool wait_for_ptrace_syscall_stop(int pid, int *status) {
         return false;
       }
 
-      LOGV("Remote syscall got pending ptrace-stop, retrying (retry %d)", step_retries);
+      LOGV("Remote syscall got pending ptrace-stop, retrying (retry %d)", stop_retries);
 
       if (ptrace(PTRACE_SYSCALL, pid, 0, 0) == -1) {
         PLOGE("PTRACE_SYSCALL retry");
@@ -923,7 +924,7 @@ bool wait_for_ptrace_syscall_stop(int pid, int *status) {
 
     if (stop_event == 0 && stop_sig != SIGSEGV && stop_sig != SIGBUS &&
         stop_sig != SIGILL && stop_sig != SIGABRT && stop_sig != SIGFPE) {
-      if (step_retries++ < 16) {
+      if (sig_retries++ < 16) {
         int fwd = (stop_sig == SIGSTOP || stop_sig == SIGTSTP || stop_sig == SIGTTIN || stop_sig == SIGTTOU) ? 0 : stop_sig;
         if (ptrace(PTRACE_SYSCALL, pid, 0, fwd) == -1) {
           PLOGE("PTRACE_SYSCALL forward signal");

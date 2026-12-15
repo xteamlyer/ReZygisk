@@ -573,6 +573,7 @@ ElfW(Addr) GnuLookup(ElfImg *restrict img, const char *name, uint32_t hash, unsi
   }
 
   while ((chain_val & 1) == 0) {
+    if (sym_index == UINT32_MAX) return 0;
     sym_index++;
 
     if (sym_index >= dynsym_count || (size_t)(sym_index - img->gnu_symndx_) >= img->gnu_chain_count_) {

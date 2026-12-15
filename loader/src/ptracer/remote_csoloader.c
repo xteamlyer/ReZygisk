@@ -1011,7 +1011,7 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
     }
   }
 
-  /* INFO: Restore combined protections only on pages shared by adjacent PT_LOAD segments. */
+  /* INFO: Restore combined protections on any pages shared by multiple PT_LOAD segments. */
   for (size_t i = 0; i < segs_count; i++) {
     uintptr_t a_start = segs[i].addr;
     uintptr_t a_end = a_start + segs[i].len;
@@ -1022,14 +1022,23 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
       uintptr_t ov_end = a_end < b_end ? a_end : b_end;
       if (ov_start >= ov_end) continue;
 
-      args[0] = (long)ov_start;
-      args[1] = (long)(ov_end - ov_start);
-      args[2] = segs[i].final_prot | segs[j].final_prot;
+      for (uintptr_t page = ov_start; page < ov_end; page += page_size) {
+        int combined_prot = 0;
+        for (size_t k = 0; k < segs_count; k++) {
+          if (page >= segs[k].addr && page < segs[k].addr + segs[k].len) {
+            combined_prot |= segs[k].final_prot;
+          }
+        }
 
-      long mp_ret = remote_syscall(pid, regs, syscall_gadget, SYS_mprotect, args, 3);
-      if (mp_ret < 0) {
-        LOGE("Failed to set overlap protections at %p: %ld", (void *)ov_start, mp_ret);
-        goto fail;
+        args[0] = (long)page;
+        args[1] = (long)page_size;
+        args[2] = combined_prot;
+
+        long mp_ret = remote_syscall(pid, regs, syscall_gadget, SYS_mprotect, args, 3);
+        if (mp_ret < 0) {
+          LOGE("Failed to set overlap protections at %p: %ld", (void *)page, mp_ret);
+          goto fail;
+        }
       }
     }
   }

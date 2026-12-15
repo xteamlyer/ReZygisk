@@ -238,7 +238,12 @@ DCL_HOOK_FUNC(int, fork) {
   /* INFO: Sync ART pages so the forked child doesn't inherit stale pages */
   sync_art_pages();
 
-  return old_fork();
+  int pid = old_fork();
+  if (pid == 0) {
+    atomic_store_explicit(&active_unloader_calls, 0, memory_order_release);
+  }
+
+  return pid;
 }
 
 /* INFO: file_path is a std::string in the actual class. We represent it as opaque bytes. */
@@ -327,7 +332,7 @@ DCL_HOOK_FUNC(int, pthread_attr_setstacksize, void *target, size_t size) {
   int res = old_pthread_attr_setstacksize((pthread_attr_t *)target, size);
   LOGV("Call pthread_attr_setstacksize in [tid, pid]: %d, %d", gettid(), getpid());
 
-  if (!atomic_load_explicit(&enable_unloader, memory_order_acquire) || gettid() != getpid()) {
+  if (!atomic_load_explicit(&enable_unloader, memory_order_acquire) || gettid() != getpid() || res != 0) {
     atomic_fetch_sub_explicit(&active_unloader_calls, 1, memory_order_acq_rel);
     return res;
   }
@@ -353,7 +358,7 @@ DCL_HOOK_FUNC(int, pthread_attr_setstacksize, void *target, size_t size) {
     should_unmap_zygisk = false;
   }
 
-  if (!should_unmap_zygisk || res != 0) {
+  if (!should_unmap_zygisk) {
     LOGW("Skipping munmap of libzygisk.so");
     atomic_fetch_sub_explicit(&active_unloader_calls, 1, memory_order_acq_rel);
     return res;
@@ -497,14 +502,26 @@ static void hook_jni_methods_internal(JNIEnv *env, const char *clz, JNINativeMet
     return;
   }
 
-  JNINativeMethod hooks[32];
+  JNINativeMethod stack_hooks[32];
+  JNINativeMethod *hooks = stack_hooks;
+  if (numMethods > 32) {
+    hooks = malloc((size_t)numMethods * sizeof(JNINativeMethod));
+    if (!hooks) {
+      LOGE("Failed to allocate JNI hook array for %d methods", numMethods);
+      for (int i = 0; i < numMethods; i++) {
+        methods[i].fnPtr = NULL;
+      }
+      (*env)->DeleteLocalRef(env, clazz);
+      return;
+    }
+  }
   size_t hooks_count = 0;
 
   for (int i = 0; i < numMethods; i++) {
     bool is_static = false;
 
     JNINativeMethod *nm = &methods[i];
-    if (hooks_count >= 32) {
+    if (!nm->name || !nm->signature || !nm->fnPtr) {
       nm->fnPtr = NULL;
       continue;
     }
@@ -544,6 +561,7 @@ static void hook_jni_methods_internal(JNIEnv *env, const char *clz, JNINativeMet
     void *art_method = amethod_from_reflected_method(env, method);
     (*env)->DeleteLocalRef(env, method);
     if (!art_method) {
+      if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
       nm->fnPtr = NULL;
       continue;
     }
@@ -564,19 +582,17 @@ static void hook_jni_methods_internal(JNIEnv *env, const char *clz, JNINativeMet
     LOGV("replaced %s %s orig %p: %s", clz, nm->name, orig, nm->signature);
   }
 
-  if (hooks_count == 0) {
-    (*env)->DeleteLocalRef(env, clazz);
-
-    return;
-  }
-
-  if ((*env)->RegisterNatives(env, clazz, hooks, (jint)hooks_count) != 0) {
-    (*env)->ExceptionClear(env);
-    LOGE("RegisterNatives failed for %s", clz);
-    for (int i = 0; i < numMethods; i++) {
-      methods[i].fnPtr = NULL;
+  if (hooks_count > 0) {
+    if ((*env)->RegisterNatives(env, clazz, hooks, (jint)hooks_count) != JNI_OK || (*env)->ExceptionCheck(env)) {
+      (*env)->ExceptionClear(env);
+      LOGE("RegisterNatives failed for %s", clz);
+      for (int i = 0; i < numMethods; i++) {
+        methods[i].fnPtr = NULL;
+      }
     }
   }
+
+  if (hooks != stack_hooks) free(hooks);
   (*env)->DeleteLocalRef(env, clazz);
 }
 
@@ -1289,7 +1305,10 @@ static void mark_fds_allowed(struct zygisk_context *ctx, JNIEnv *env, jintArray 
   if (!fdsArray) return;
 
   jint *arr = (*env)->GetIntArrayElements(env, fdsArray, NULL);
-  if (!arr) return;
+  if (!arr) {
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    return;
+  }
   jint len = (*env)->GetArrayLength(env, fdsArray);
 
   for (jint i = 0; i < len; ++i) {
@@ -1316,20 +1335,26 @@ static void rz_sanitize_fds(struct zygisk_context *ctx) {
       jint len = fdsToIgnore ? (*ctx->env)->GetArrayLength(ctx->env, fdsToIgnore) : 0;
       jintArray newArray = (*ctx->env)->NewIntArray(ctx->env, (jsize)(len + ctx->exempted_fds_count));
       if (newArray) {
-        if (fdsToIgnore) {
-          if (len > 0) {
-            jint *arr = (*ctx->env)->GetIntArrayElements(ctx->env, fdsToIgnore, NULL);
-            if (arr) {
-              (*ctx->env)->SetIntArrayRegion(ctx->env, newArray, 0, len, arr);
-              (*ctx->env)->ReleaseIntArrayElements(ctx->env, fdsToIgnore, arr, JNI_ABORT);
-            }
+        bool copied = true;
+        if (fdsToIgnore && len > 0) {
+          jint *arr = (*ctx->env)->GetIntArrayElements(ctx->env, fdsToIgnore, NULL);
+          if (arr) {
+            (*ctx->env)->SetIntArrayRegion(ctx->env, newArray, 0, len, arr);
+            (*ctx->env)->ReleaseIntArrayElements(ctx->env, fdsToIgnore, arr, JNI_ABORT);
+          } else {
+            if ((*ctx->env)->ExceptionCheck(ctx->env)) (*ctx->env)->ExceptionClear(ctx->env);
+            copied = false;
           }
-          (*ctx->env)->DeleteLocalRef(ctx->env, fdsToIgnore);
         }
 
-        (*ctx->env)->SetIntArrayRegion(ctx->env, newArray, len, (jsize)ctx->exempted_fds_count, ctx->exempted_fds);
-        *ctx->args.app->fds_to_ignore = newArray;
-        FLAG_SET(ctx, SKIP_FD_SANITIZATION);
+        if (copied) {
+          if (fdsToIgnore) (*ctx->env)->DeleteLocalRef(ctx->env, fdsToIgnore);
+          (*ctx->env)->SetIntArrayRegion(ctx->env, newArray, len, (jsize)ctx->exempted_fds_count, ctx->exempted_fds);
+          *ctx->args.app->fds_to_ignore = newArray;
+          FLAG_SET(ctx, SKIP_FD_SANITIZATION);
+        } else {
+          (*ctx->env)->DeleteLocalRef(ctx->env, newArray);
+        }
       } else if ((*ctx->env)->ExceptionCheck(ctx->env)) {
         (*ctx->env)->ExceptionClear(ctx->env);
       }
@@ -1555,6 +1580,9 @@ static void rz_nativeSpecializeAppProcess_pre(struct zygisk_context *ctx) {
   if (ctx->args.app->nice_name && *ctx->args.app->nice_name) {
     ctx->process_jstr = *ctx->args.app->nice_name;
     ctx->process = (*ctx->env)->GetStringUTFChars(ctx->env, ctx->process_jstr, NULL);
+    if (!ctx->process && (*ctx->env)->ExceptionCheck(ctx->env)) {
+      (*ctx->env)->ExceptionClear(ctx->env);
+    }
   }
   LOGV("pre specialize [%s]", ctx->process ? ctx->process : "<null>");
 #endif
@@ -1602,6 +1630,9 @@ static void rz_nativeForkAndSpecialize_pre(struct zygisk_context *ctx) {
   if (ctx->args.app->nice_name && *ctx->args.app->nice_name) {
     ctx->process_jstr = *ctx->args.app->nice_name;
     ctx->process = (*ctx->env)->GetStringUTFChars(ctx->env, ctx->process_jstr, NULL);
+    if (!ctx->process && (*ctx->env)->ExceptionCheck(ctx->env)) {
+      (*ctx->env)->ExceptionClear(ctx->env);
+    }
   }
   LOGV("pre forkAndSpecialize [%s]", ctx->process ? ctx->process : "<null>");
 #endif
