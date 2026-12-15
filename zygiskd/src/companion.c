@@ -104,6 +104,9 @@ void companion_entry(int fd) {
   zygisk_companion_entry module_entry = load_module(library_fd);
   close(library_fd);
 
+  struct sigaction sa = { .sa_handler = SIG_IGN };
+  sigaction(SIGPIPE, &sa, NULL);
+
   if (module_entry == NULL) {
     LOGE(" - No companion module entry for module: %s", name);
 
@@ -117,9 +120,6 @@ void companion_entry(int fd) {
     ret = write_uint8_t(fd, 1);
     ASSURE_SIZE_WRITE("ZygiskdCompanion", "module_entry", ret, sizeof(uint8_t), goto cleanup);
   }
-
-  struct sigaction sa = { .sa_handler = SIG_IGN };
-  sigaction(SIGPIPE, &sa, NULL);
 
   while (1) {
     if (!check_unix_socket(fd, true)) {

@@ -76,7 +76,7 @@ struct maps_info *parse_maps(const char *pid) {
     return NULL;
   }
 
-  size_t infos_capacity = 2;
+  size_t infos_capacity = 256;
   info_array->maps = malloc(infos_capacity * sizeof(struct map_entry));
   if (!info_array->maps) {
     PLOGE("allocate memory for maps");

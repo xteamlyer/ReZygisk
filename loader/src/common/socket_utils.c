@@ -104,8 +104,11 @@ ssize_t read_loop(int fd, void *buf, size_t count) {
 }
 
 ssize_t write_fd(int fd, int sendfd) {
-  char cmsgbuf[CMSG_SPACE(sizeof(int))];
-  memset(cmsgbuf, 0, sizeof(cmsgbuf));
+  union {
+    struct cmsghdr align;
+    char buf[CMSG_SPACE(sizeof(int))];
+  } cmsgbuf;
+  memset(&cmsgbuf, 0, sizeof(cmsgbuf));
 
   char buf[1] = { 0 };
 
@@ -117,8 +120,8 @@ ssize_t write_fd(int fd, int sendfd) {
   struct msghdr msg = {
     .msg_iov = &iov,
     .msg_iovlen = 1,
-    .msg_control = cmsgbuf,
-    .msg_controllen = sizeof(cmsgbuf)
+    .msg_control = cmsgbuf.buf,
+    .msg_controllen = sizeof(cmsgbuf.buf)
   };
 
   struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
@@ -138,8 +141,11 @@ ssize_t write_fd(int fd, int sendfd) {
 }
 
 int read_fd(int fd) {
-  char cmsgbuf[CMSG_SPACE(sizeof(int))];
-  memset(cmsgbuf, 0, sizeof(cmsgbuf));
+  union {
+    struct cmsghdr align;
+    char buf[CMSG_SPACE(sizeof(int))];
+  } cmsgbuf;
+  memset(&cmsgbuf, 0, sizeof(cmsgbuf));
 
   char buf[1] = { 0 };
   struct iovec iov = {
@@ -150,8 +156,8 @@ int read_fd(int fd) {
   struct msghdr msg = {
     .msg_iov = &iov,
     .msg_iovlen = 1,
-    .msg_control = cmsgbuf,
-    .msg_controllen = sizeof(cmsgbuf)
+    .msg_control = cmsgbuf.buf,
+    .msg_controllen = sizeof(cmsgbuf.buf)
   };
 
   ssize_t ret = TEMP_FAILURE_RETRY(recvmsg(fd, &msg, MSG_WAITALL | MSG_CMSG_CLOEXEC));

@@ -231,7 +231,7 @@ static int spawn_companion(char *restrict argv[], char *restrict name, int lib_f
     }
   }
 
-  /* Child process: double-fork so companion is reparented to init */
+  /* INFO: Child process: double-fork so companion is reparented to init */
   close(daemon_fd);
 
   pid_t grand_pid = fork();
@@ -423,7 +423,7 @@ void zygiskd_start(char *restrict argv[]) {
           first_process = false;
         }
 
-        if (uid_is_manager(uid)) {
+        if (APP_ID(uid) >= 10000u && uid_is_manager(uid)) {
           flags |= PROCESS_IS_MANAGER;
         } else {
           if (uid_granted_root(uid)) {

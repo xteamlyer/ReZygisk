@@ -19,13 +19,14 @@
 #undef SYS_mmap
 #define SYS_mmap LP_SELECT(__NR_mmap2, __NR_mmap)
 
+#include "elf_util.h"
 #include "socket_utils.h"
 
 #ifndef ALIGN_DOWN
   #define ALIGN_DOWN(x, a) ((x) & ~((a)-1))
 #endif
 #ifndef ALIGN_UP
-  #define ALIGN_UP(x, a) (((x) + ((a)-1)) & ~((a)-1))
+  #define ALIGN_UP(x, a) (((x) + ((a)-1)) & ~((size_t)(a)-1))
 #endif
 
 static uintptr_t page_start(uintptr_t addr, size_t page_size) {
@@ -455,11 +456,44 @@ static bool find_dynsym_value(int fd, const struct elf_dyn_info *info, const cha
   #define ELF_R_SYM ELF32_R_SYM
 #endif
 
+struct cached_elf_lib {
+  uint8_t *local_base;
+  uint8_t *remote_base;
+  ElfImg *img;
+  bool tried;
+};
+
+struct reloc_sym_cache {
+  struct cached_elf_lib *needed;
+  size_t needed_count;
+  struct cached_elf_lib linker;
+};
+
+static void *resolve_cached_sym(struct cached_elf_lib *slot,
+                                struct maps_info *local_map, struct maps_info *remote_map,
+                                const char *mod_path, const char *sym_name) {
+  if (!slot->tried) {
+    slot->tried = true;
+    slot->local_base = (uint8_t *)find_module_base(local_map, mod_path);
+    slot->remote_base = (uint8_t *)find_module_base(remote_map, mod_path);
+    if (slot->local_base && slot->remote_base) {
+      slot->img = ElfImg_create(mod_path, slot->local_base);
+    }
+  }
+
+  if (!slot->img) return NULL;
+
+  uint8_t *sym = (uint8_t *)getSymbAddress(slot->img, sym_name);
+  if (!sym) return NULL;
+
+  return (void *)((uintptr_t)(sym - slot->local_base) + (uintptr_t)slot->remote_base);
+}
+
 /* INFO: Resolve a symbol address - either local or from DT_NEEDED libraries. */
 static bool resolve_symbol_addr(int fd, const struct elf_dyn_info *info,
                                 struct maps_info *local_map, struct maps_info *remote_map,
-                                const char *const *needed_paths, uintptr_t load_bias,
-                                size_t sym_idx, uintptr_t *out_addr) {
+                                const char *const *needed_paths, struct reloc_sym_cache *cache,
+                                uintptr_t load_bias, size_t sym_idx, uintptr_t *out_addr) {
   ElfW(Sym) sym;
 
   if (!read_exact_at(fd, &sym, sizeof(sym), info->symtab_off + (off_t)(sym_idx * info->syment)))
@@ -489,7 +523,7 @@ static bool resolve_symbol_addr(int fd, const struct elf_dyn_info *info,
     const char *mod_path = needed_paths ? needed_paths[i] : NULL;
     if (!mod_path) continue;
 
-    void *addr = find_func_addr(local_map, remote_map, mod_path, name);
+    void *addr = resolve_cached_sym(&cache->needed[i], local_map, remote_map, mod_path, name);
     if (addr) {
       *out_addr = (uintptr_t)addr;
 
@@ -507,7 +541,7 @@ static bool resolve_symbol_addr(int fd, const struct elf_dyn_info *info,
     const char *linker_path = find_remote_module_path(remote_map, LP_SELECT("linker", "linker64"));
     if (!linker_path) linker_path = "/system/bin/" LP_SELECT("linker", "linker64");
 
-    void *addr = find_func_addr(local_map, remote_map, linker_path, linker_dl_symbol);
+    void *addr = resolve_cached_sym(&cache->linker, local_map, remote_map, linker_path, linker_dl_symbol);
     if (addr) {
       *out_addr = (uintptr_t)addr;
 
@@ -537,8 +571,8 @@ static bool read_remote_addr(int pid, uintptr_t addr, ElfW(Addr) *out) {
 /* INFO: Process RELA-format relocations from a given offset/size. */
 static bool apply_rela_section(int pid, int fd, const struct elf_dyn_info *info,
                                struct maps_info *local_map, struct maps_info *remote_map,
-                               const char *const *needed_paths, uintptr_t load_bias,
-                               off_t rela_off, size_t rela_sz) {
+                               const char *const *needed_paths, struct reloc_sym_cache *cache,
+                               uintptr_t load_bias, off_t rela_off, size_t rela_sz) {
   size_t count = rela_sz / sizeof(ElfW(Rela));
 
   for (size_t i = 0; i < count; i++) {
@@ -555,7 +589,7 @@ static bool apply_rela_section(int pid, int fd, const struct elf_dyn_info *info,
         value = (ElfW(Addr))load_bias + (ElfW(Addr))r.r_addend;
       } else if (type == R_AARCH64_GLOB_DAT || type == R_AARCH64_JUMP_SLOT || type == R_AARCH64_ABS64) {
         uintptr_t sym_addr = 0;
-        if (!resolve_symbol_addr(fd, info, local_map, remote_map, needed_paths, load_bias, sym, &sym_addr))
+        if (!resolve_symbol_addr(fd, info, local_map, remote_map, needed_paths, cache, load_bias, sym, &sym_addr))
           return false;
 
         value = sym_addr ? (ElfW(Addr))sym_addr + (ElfW(Addr))r.r_addend : 0;
@@ -569,7 +603,7 @@ static bool apply_rela_section(int pid, int fd, const struct elf_dyn_info *info,
         value = (ElfW(Addr))load_bias + (ElfW(Addr))r.r_addend;
       } else if (type == R_X86_64_GLOB_DAT || type == R_X86_64_JUMP_SLOT || type == R_X86_64_64) {
         uintptr_t sym_addr = 0;
-        if (!resolve_symbol_addr(fd, info, local_map, remote_map, needed_paths, load_bias, sym, &sym_addr))
+        if (!resolve_symbol_addr(fd, info, local_map, remote_map, needed_paths, cache, load_bias, sym, &sym_addr))
           return false;
 
         value = sym_addr ? (ElfW(Addr))sym_addr + (ElfW(Addr))r.r_addend : 0;
@@ -578,7 +612,7 @@ static bool apply_rela_section(int pid, int fd, const struct elf_dyn_info *info,
         return false;
       }
     #else
-      (void) info; (void) local_map; (void) remote_map; (void) sym; (void) type; (void) needed_paths;
+      (void) info; (void) local_map; (void) remote_map; (void) sym; (void) type; (void) needed_paths; (void) cache;
 
       if (type == 0) value = (ElfW(Addr))load_bias + (ElfW(Addr))r.r_addend;
       else {
@@ -597,8 +631,8 @@ static bool apply_rela_section(int pid, int fd, const struct elf_dyn_info *info,
 /* INFO: Process REL-format relocations from a given offset/size. */
 static bool apply_rel_section(int pid, int fd, const struct elf_dyn_info *info,
                               struct maps_info *local_map, struct maps_info *remote_map,
-                              const char *const *needed_paths, uintptr_t load_bias,
-                              off_t rel_off, size_t rel_sz) {
+                              const char *const *needed_paths, struct reloc_sym_cache *cache,
+                              uintptr_t load_bias, off_t rel_off, size_t rel_sz) {
   size_t count = rel_sz / sizeof(ElfW(Rel));
 
   for (size_t i = 0; i < count; i++) {
@@ -618,7 +652,7 @@ static bool apply_rel_section(int pid, int fd, const struct elf_dyn_info *info,
         value = (ElfW(Addr))load_bias + addend;
       } else if (type == R_ARM_GLOB_DAT || type == R_ARM_JUMP_SLOT || type == R_ARM_ABS32) {
         uintptr_t sym_addr = 0;
-        if (!resolve_symbol_addr(fd, info, local_map, remote_map, needed_paths, load_bias, sym, &sym_addr))
+        if (!resolve_symbol_addr(fd, info, local_map, remote_map, needed_paths, cache, load_bias, sym, &sym_addr))
           return false;
 
         if (sym_addr == 0) value = 0;
@@ -641,7 +675,7 @@ static bool apply_rel_section(int pid, int fd, const struct elf_dyn_info *info,
         value = (ElfW(Addr))load_bias + addend;
       } else if (type == R_386_GLOB_DAT || type == R_386_JMP_SLOT || type == R_386_32) {
         uintptr_t sym_addr = 0;
-        if (!resolve_symbol_addr(fd, info, local_map, remote_map, needed_paths, load_bias, sym, &sym_addr))
+        if (!resolve_symbol_addr(fd, info, local_map, remote_map, needed_paths, cache, load_bias, sym, &sym_addr))
           return false;
 
         if (sym_addr == 0) value = 0;
@@ -658,7 +692,7 @@ static bool apply_rel_section(int pid, int fd, const struct elf_dyn_info *info,
         return false;
       }
     #else
-      (void) info; (void) local_map; (void) remote_map; (void) sym; (void) type; (void) needed_paths; (void) addend; (void) read_remote_addr; (void) target;
+      (void) info; (void) local_map; (void) remote_map; (void) sym; (void) type; (void) needed_paths; (void) cache; (void) addend; (void) read_remote_addr; (void) target;
 
       LOGE("Unsupported REL relocation on this arch");
 
@@ -674,34 +708,49 @@ static bool apply_rel_section(int pid, int fd, const struct elf_dyn_info *info,
 static bool apply_relocations(int pid, int fd, const struct elf_dyn_info *info,
                               struct maps_info *local_map, struct maps_info *remote_map,
                               const char *const *needed_paths, uintptr_t load_bias) {
+  struct reloc_sym_cache cache = { 0 };
+  if (info->needed_count > 0) {
+    cache.needed = (struct cached_elf_lib *)calloc(info->needed_count, sizeof(*cache.needed));
+    if (!cache.needed) return false;
+    cache.needed_count = info->needed_count;
+  }
+
+  bool ok = true;
+
   /* INFO: Process RELA section */
-  if (info->rela_sz && info->rela_off) {
-    if (!apply_rela_section(pid, fd, info, local_map, remote_map, needed_paths, load_bias, info->rela_off, info->rela_sz))
-      return false;
+  if (ok && info->rela_sz && info->rela_off) {
+    if (!apply_rela_section(pid, fd, info, local_map, remote_map, needed_paths, &cache, load_bias, info->rela_off, info->rela_sz))
+      ok = false;
   }
 
   /* INFO: Process REL section */
-  if (info->rel_sz && info->rel_off) {
-    if (!apply_rel_section(pid, fd, info, local_map, remote_map, needed_paths, load_bias, info->rel_off, info->rel_sz))
-      return false;
+  if (ok && info->rel_sz && info->rel_off) {
+    if (!apply_rel_section(pid, fd, info, local_map, remote_map, needed_paths, &cache, load_bias, info->rel_off, info->rel_sz))
+      ok = false;
   }
 
   /* INFO: Process JMPREL section (PLT relocations) - uses same format as RELA/REL */
-  if (info->jmprel_sz && info->jmprel_off) {
+  if (ok && info->jmprel_sz && info->jmprel_off) {
     if (info->pltrel_type == DT_RELA) {
-      if (!apply_rela_section(pid, fd, info, local_map, remote_map, needed_paths, load_bias, info->jmprel_off, info->jmprel_sz))
-        return false;
+      if (!apply_rela_section(pid, fd, info, local_map, remote_map, needed_paths, &cache, load_bias, info->jmprel_off, info->jmprel_sz))
+        ok = false;
     } else if (info->pltrel_type == DT_REL) {
-      if (!apply_rel_section(pid, fd, info, local_map, remote_map, needed_paths, load_bias, info->jmprel_off, info->jmprel_sz))
-        return false;
+      if (!apply_rel_section(pid, fd, info, local_map, remote_map, needed_paths, &cache, load_bias, info->jmprel_off, info->jmprel_sz))
+        ok = false;
     } else {
       LOGE("Unknown DT_PLTREL type %d", info->pltrel_type);
 
-      return false;
+      ok = false;
     }
   }
 
-  return true;
+  for (size_t i = 0; i < cache.needed_count; i++) {
+    ElfImg_destroy(cache.needed[i].img);
+  }
+  free(cache.needed);
+  ElfImg_destroy(cache.linker.img);
+
+  return ok;
 }
 
 bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *regs,
@@ -848,7 +897,7 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
     off_t seg_offset = (off_t)phdr[i].p_offset;
     off_t file_page_offset = (off_t)page_start((uintptr_t)seg_offset, page_size);
     uintptr_t file_end = (uintptr_t)phdr[i].p_vaddr + (uintptr_t)phdr[i].p_filesz + load_bias;
-    uintptr_t file_page_end = page_end(file_end, page_size);
+    uintptr_t file_page_end = phdr[i].p_filesz > 0 ? page_end(file_end, page_size) : seg_page;
 
     if (phdr[i].p_filesz > 0) {
       size_t file_map_len = (size_t)(file_page_end - seg_page);

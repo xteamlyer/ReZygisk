@@ -305,7 +305,7 @@ uintptr_t remote_call(int pid, struct user_regs_struct *regs, uintptr_t func_add
     unsigned long CPSR_T_MASK = 1lu << 5;
 
     if ((regs->REG_IP & 1) != 0) {
-      regs->REG_IP = regs->REG_IP & ~1;
+      regs->REG_IP = regs->REG_IP & ~(uintptr_t)1;
       regs->uregs[16] = regs->uregs[16] | CPSR_T_MASK;
     } else {
       regs->uregs[16] = regs->uregs[16] & ~CPSR_T_MASK;
@@ -750,9 +750,7 @@ bool wait_linker_ready(int pid, uintptr_t *out_libc_init_resolved, uintptr_t *ou
     if (!find_jump_slot_got_offset(m->path, "__libc_init", &bias, &got_off)) {
       LOGD("Failed to find __libc_init in JMPREL of '%s'", m->path);
 
-      free_maps(remote_map);
-
-      return false;
+      continue;
     }
 
     *out_libc_init_got_slot = ((uintptr_t)m->start - bias) + got_off;
@@ -826,7 +824,7 @@ bool ptrace_poke_uintptr(pid_t pid, uintptr_t addr, uintptr_t value) {
     return true;
   }
 
-  /* Handle unaligned two-word RMW if address is not word-aligned */
+  /* INFO: Handle unaligned two-word RMW if address is not word-aligned */
   size_t byte_off = (size_t)(addr & word_mask);
   size_t shift = byte_off * 8;
   size_t inv_shift = (word_size - byte_off) * 8;
@@ -949,7 +947,7 @@ long remote_syscall(int pid, struct user_regs_struct *regs, uintptr_t syscall_ga
 
     unsigned long CPSR_T_MASK = 1lu << 5;
     if ((syscall_gadget & 1) != 0) {
-      sc_regs.REG_IP = syscall_gadget & ~1;
+      sc_regs.REG_IP = syscall_gadget & ~(uintptr_t)1;
       sc_regs.uregs[16] |= CPSR_T_MASK;
     } else {
       sc_regs.uregs[16] &= ~CPSR_T_MASK;

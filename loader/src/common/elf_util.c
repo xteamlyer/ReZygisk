@@ -92,7 +92,7 @@ size_t calculate_valid_symtabs_amount(ElfImg *img) {
 
   ElfW(Shdr) *symtab_str_shdr = NULL;
   if (img->symtab && img->section_header && img->symtab->sh_link < img->header->e_shnum)
-    symtab_str_shdr = img->section_header + img->symtab->sh_link;
+    symtab_str_shdr = (ElfW(Shdr) *)((uintptr_t)img->section_header + (size_t)img->symtab->sh_link * img->header->e_shentsize);
 
   for (ElfW(Off) i = 0; i < img->symtab_count; i++) {
     if (symtab_str_shdr && img->symtab_start[i].st_name >= symtab_str_shdr->sh_size) {
@@ -372,7 +372,7 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
     img->dynsym = dynsym_shdr;
 
     if (dynsym_shdr->sh_link < img->header->e_shnum) {
-      ElfW(Shdr) *linked_strtab = shdr_base + dynsym_shdr->sh_link;
+      ElfW(Shdr) *linked_strtab = (ElfW(Shdr) *)((uintptr_t)shdr_base + (size_t)dynsym_shdr->sh_link * img->header->e_shentsize);
 
       if (linked_strtab->sh_type == SHT_STRTAB &&
           linked_strtab->sh_offset <= img->size &&
@@ -392,7 +392,7 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
     img->symtab = symtab_shdr;
 
     if (symtab_shdr->sh_link < img->header->e_shnum) {
-      ElfW(Shdr) *linked_strtab = shdr_base + symtab_shdr->sh_link;
+      ElfW(Shdr) *linked_strtab = (ElfW(Shdr) *)((uintptr_t)shdr_base + (size_t)symtab_shdr->sh_link * img->header->e_shentsize);
 
       if (linked_strtab->sh_type == SHT_STRTAB &&
           linked_strtab->sh_offset <= img->size &&
@@ -419,27 +419,29 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
       img->header->e_phentsize >= sizeof(ElfW(Phdr)) &&
       img->header->e_phoff < img->size &&
       (size_t)img->header->e_phnum <= (img->size - (size_t)img->header->e_phoff) / img->header->e_phentsize) {
-    ElfW(Phdr) *phdr = (ElfW(Phdr) *)((uintptr_t)img->header + img->header->e_phoff);
+    uintptr_t phdr_base = (uintptr_t)img->header + img->header->e_phoff;
 
     for (int i = 0; i < img->header->e_phnum; ++i) {
-      if (phdr[i].p_type == PT_LOAD && phdr[i].p_offset == 0) {
-        img->bias = phdr[i].p_vaddr - phdr[i].p_offset;
+      ElfW(Phdr) *p = (ElfW(Phdr) *)(phdr_base + (size_t)i * img->header->e_phentsize);
+      if (p->p_type == PT_LOAD && p->p_offset == 0) {
+        img->bias = p->p_vaddr - p->p_offset;
         bias_calculated = true;
 
-        LOGD("Calculated bias %ld from PT_LOAD segment %d (vaddr %lx)", (long)img->bias, i, (unsigned long)phdr[i].p_vaddr);
+        LOGD("Calculated bias %ld from PT_LOAD segment %d (vaddr %lx)", (long)img->bias, i, (unsigned long)p->p_vaddr);
 
         break;
       }
     }
 
     if (!bias_calculated) for (int i = 0; i < img->header->e_phnum; ++i) {
-      if (phdr[i].p_type != PT_LOAD) continue;
+      ElfW(Phdr) *p = (ElfW(Phdr) *)(phdr_base + (size_t)i * img->header->e_phentsize);
+      if (p->p_type != PT_LOAD) continue;
 
-      img->bias = phdr[i].p_vaddr - phdr[i].p_offset;
+      img->bias = p->p_vaddr - p->p_offset;
       bias_calculated = true;
 
       LOGD("Calculated bias %ld from first PT_LOAD segment %d (vaddr %lx, offset %lx)",
-          (long)img->bias, i, (unsigned long)phdr[i].p_vaddr, (unsigned long)phdr[i].p_offset);
+          (long)img->bias, i, (unsigned long)p->p_vaddr, (unsigned long)p->p_offset);
 
       break;
     }
@@ -490,7 +492,7 @@ bool _load_symtabs(ElfImg *img) {
       if (!st_name)
         continue;
 
-      ElfW(Shdr) *symtab_str_shdr = img->section_header + img->symtab->sh_link;
+      ElfW(Shdr) *symtab_str_shdr = (ElfW(Shdr) *)((uintptr_t)img->section_header + (size_t)img->symtab->sh_link * img->header->e_shentsize);
       if (current_sym->st_name >= symtab_str_shdr->sh_size) {
         LOGE("Symbol name offset out of bounds");
 

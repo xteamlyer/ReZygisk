@@ -59,7 +59,7 @@ static bool seccomp_filters_visible(void) {
 void perform_ptrace_message_clear(void) {
   /* INFO: Since kernel 5.10, Seccomp filters are visible, making hiding via seccomp event unusable */
   if (seccomp_filters_visible()) {
-    LOGD("Seccomp filters are visible, skipping using hiding via seccomp event");
+    LOGW("Seccomp filters are visible, cannot clear stale ptrace_message");
 
     return;
   }
@@ -71,6 +71,7 @@ void perform_ptrace_message_clear(void) {
     return;
   }
 
+  /* INFO: Randomize args so userspace apps cannot trigger it directly */
   uint32_t args[4] = { 0 };
   if (TEMP_FAILURE_RETRY(read(rnd_fd, &args, sizeof(args))) != (ssize_t)sizeof(args)) {
     PLOGE("read /dev/urandom");

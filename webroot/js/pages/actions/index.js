@@ -46,12 +46,7 @@ export async function onceViewAfterUpdate() {
   _updateDynamicElement()
 }
 
-let listenersBound = false
-
 export async function load() {
-  if (listenersBound) return
-  listenersBound = true
-
   const monitor_start = document.getElementById('monitor_start_button')
   const monitor_stop = document.getElementById('monitor_stop_button')
   const monitor_pause = document.getElementById('monitor_pause_button')
@@ -60,22 +55,28 @@ export async function load() {
 
   const runCtl = (cmd) => exec(`if [ -x /data/adb/modules/rezygisk/bin/zygisk-ptrace64 ]; then /data/adb/modules/rezygisk/bin/zygisk-ptrace64 ctl ${cmd}; else /data/adb/modules/rezygisk/bin/zygisk-ptrace32 ctl ${cmd}; fi`)
 
-  monitor_start.addEventListener('click', () => {
-    if (![ strings.monitor.status.tracing, strings.monitor.status.stopping, strings.monitor.status.stopped ].includes(monitor_status.innerHTML)) return;
-    monitor_status.innerHTML = strings.monitor.status.tracing
-    runCtl('start')
-  })
+  if (monitor_start) {
+    monitor_start.onclick = () => {
+      if (![ strings.monitor.status.tracing, strings.monitor.status.stopping, strings.monitor.status.stopped ].includes(monitor_status.innerHTML)) return;
+      monitor_status.innerHTML = strings.monitor.status.tracing
+      runCtl('start')
+    }
+  }
 
-  monitor_stop.addEventListener('click', () => {
-    monitor_status.innerHTML = strings.monitor.status.exiting
-    runCtl('exit')
-  })
+  if (monitor_stop) {
+    monitor_stop.onclick = () => {
+      monitor_status.innerHTML = strings.monitor.status.exiting
+      runCtl('exit')
+    }
+  }
 
-  monitor_pause.addEventListener('click', () => {
-    if (![ strings.monitor.status.tracing, strings.monitor.status.stopping, strings.monitor.status.stopped ].includes(monitor_status.innerHTML)) return;
-    monitor_status.innerHTML = strings.monitor.status.stopped
-    runCtl('stop')
-  })
+  if (monitor_pause) {
+    monitor_pause.onclick = () => {
+      if (![ strings.monitor.status.tracing, strings.monitor.status.stopping, strings.monitor.status.stopped ].includes(monitor_status.innerHTML)) return;
+      monitor_status.innerHTML = strings.monitor.status.stopped
+      runCtl('stop')
+    }
+  }
 
   return;
 }

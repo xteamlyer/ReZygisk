@@ -220,7 +220,7 @@ static void rezygiskd_listener_callback(void) {
 
       PLOGE("recv socket size");
 
-      continue;
+      break;
     }
 
     if ((size_t)dlen < sizeof(struct rzd_msg_header)) {
@@ -251,7 +251,7 @@ static void rezygiskd_listener_callback(void) {
 
       PLOGE("recv socket");
 
-      continue;
+      break;
     }
 
     if (nread != dlen) {
@@ -321,9 +321,7 @@ static void rezygiskd_listener_callback(void) {
         struct rezygiskd_status *status = msg->cmd == ZYGOTE64_INJECTED ? &status64 : &status32;
         status->zygote_injected = true;
 
-        /* INFO: Auto-detach ptrace from init (PID 1) once all expected boot zygotes are injected.
-                   This eliminates persistent init TracerPid/crash_dump I/O side-channel detection
-                   while keeping zygiskd and injected Zygisk modules active. */
+        /* INFO: Detach ptrace from init once all expected boot zygotes are injected. */
         if (tracing_state == TRACING &&
             (!expect_zygote64 || status64.zygote_injected) &&
             (!expect_zygote32 || status32.zygote_injected)) {
@@ -674,7 +672,7 @@ static void sigchld_listener_callback(void) {
 
       PLOGE("read signalfd");
 
-      continue;
+      break;
     }
 
     if (s != (ssize_t)sizeof(sigchld_fdsi)) {
@@ -1155,13 +1153,12 @@ static bool prepare_environment(void) {
 
   bool has_64 = (access("./bin/zygiskd64", X_OK) == 0);
   bool has_32 = (access("./bin/zygiskd32", X_OK) == 0);
-  bool has_tango = has_32 && (access("/system_ext/bin/tango_translator", X_OK) == 0);
   char zygote_prop[PROP_VALUE_MAX] = { 0 };
   __system_property_get("ro.zygote", zygote_prop);
 
   if (zygote_prop[0] != '\0') {
     expect_zygote64 = has_64 && (strstr(zygote_prop, "64") != NULL);
-    expect_zygote32 = has_32 && (strstr(zygote_prop, "32") != NULL || has_tango);
+    expect_zygote32 = has_32 && (strstr(zygote_prop, "32") != NULL);
   } else {
     expect_zygote64 = has_64;
     expect_zygote32 = has_32;
@@ -1177,12 +1174,7 @@ void init_monitor(void) {
 
   if (!prepare_environment()) exit(1);
 
-  if (!claim_init_tracer()) exit(1);
-
-  if (!monitor_events_init()) {
-    ptrace(PTRACE_INTERRUPT, 1, 0, 0);
-    exit(1);
-  }
+  if (!monitor_events_init()) exit(1);
 
   if (!rezygiskd_listener_init()) {
     LOGE("failed to create socket");
@@ -1208,6 +1200,13 @@ void init_monitor(void) {
   }
 
   if (!monitor_events_register_event(sigchld_listener_callback, sigchld_signal_fd, EPOLLIN | EPOLLET)) {
+    sigchld_listener_stop();
+    rezygiskd_listener_stop();
+    close(monitor_epoll_fd);
+    exit(1);
+  }
+
+  if (!claim_init_tracer()) {
     sigchld_listener_stop();
     rezygiskd_listener_stop();
     close(monitor_epoll_fd);

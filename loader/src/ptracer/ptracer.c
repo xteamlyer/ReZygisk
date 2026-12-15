@@ -53,12 +53,22 @@ bool inject_on_main(int pid, const char *lib_path, uintptr_t libc_init_target, u
     return false;
   }
 
-  /* Restore valid __libc_init pointer to RELRO GOT slot via PTRACE_POKEDATA fallback */
+  /* INFO: Restore valid __libc_init pointer to RELRO GOT slot via PTRACE_POKEDATA fallback */
   if (!ptrace_poke_uintptr(pid, libc_init_got_slot, libc_init_target)) {
     LOGE("Failed to restore __libc_init GOT slot");
 
     return false;
   }
+
+  /* INFO: Only install the seccomp workaround when a stale ptrace_message is present. */
+  unsigned long ptrace_msg = 0;
+  if (ptrace(PTRACE_GETEVENTMSG, pid, 0, &ptrace_msg) == -1) {
+    PLOGE("Failed to get ptrace message");
+
+    return false;
+  }
+
+  LOGD("ptrace message: %lu", ptrace_msg);
 
   struct user_regs_struct backup;
   memcpy(&backup, &regs, sizeof(regs));
@@ -107,12 +117,13 @@ bool inject_on_main(int pid, const char *lib_path, uintptr_t libc_init_target, u
   free_maps(local_map);
   free_maps(map);
 
-  long args[3] = {
+  long args[4] = {
     (long)remote_base,
     (long)remote_size,
-    is_tango ? 1 : 0
+    is_tango ? 1 : 0,
+    ptrace_msg != 0 ? 1 : 0
   };
-  remote_call(pid, &regs, injector_entry, (uintptr_t)libc_return_addr, args, 3);
+  remote_call(pid, &regs, injector_entry, (uintptr_t)libc_return_addr, args, 4);
 
   bool injector_ok = false;
   #if defined(__arm__)
@@ -178,11 +189,36 @@ bool trace_zygote(int pid, bool tango_flag) {
     WAIT_OR_DIE;
   }
 
-  kill(pid, SIGCONT);
-  ptrace(PTRACE_SYSCALL, pid, 0, 0);
+  if (!STOPPED_WITH(SIGSTOP, PTRACE_EVENT_STOP)) {
+    char status_str[64];
+    parse_status(status, status_str, sizeof(status_str));
+    LOGE("expected SIGSTOP event after seize, got: %s", status_str);
+    ptrace(PTRACE_DETACH, pid, 0, SIGCONT);
 
-  int dummy;
-  wait_for_ptrace_syscall_stop(pid, &dummy);
+    return false;
+  }
+
+  if (kill(pid, SIGCONT) == -1) {
+    PLOGE("kill SIGCONT");
+    ptrace(PTRACE_DETACH, pid, 0, SIGCONT);
+
+    return false;
+  }
+
+  if (ptrace(PTRACE_SYSCALL, pid, 0, 0) == -1) {
+    PLOGE("ptrace PTRACE_SYSCALL");
+    ptrace(PTRACE_DETACH, pid, 0, SIGCONT);
+
+    return false;
+  }
+
+  int dummy = 0;
+  if (!wait_for_ptrace_syscall_stop(pid, &dummy)) {
+    LOGE("Failed to wait for initial syscall stop");
+    ptrace(PTRACE_DETACH, pid, 0, SIGCONT);
+
+    return false;
+  }
 
   uintptr_t libc_init_got_slot = 0, libc_init_resolved = 0;
   if (!wait_linker_ready(pid, &libc_init_resolved, &libc_init_got_slot)) {
@@ -195,61 +231,50 @@ bool trace_zygote(int pid, bool tango_flag) {
 
   LOGD("Resolved __libc_init at %p (GOT slot %p)", (void *)libc_init_resolved, (void *)libc_init_got_slot);
 
-  if (STOPPED_WITH(SIGSTOP, PTRACE_EVENT_STOP)) {
-    char *lib_path = "/data/adb/modules/rezygisk/lib" LP_SELECT("", "64") "/libzygisk.so";
-    if (!inject_on_main(pid, lib_path, libc_init_resolved, libc_init_got_slot, tango_flag)) {
-      LOGE("failed to inject");
+  char *lib_path = "/data/adb/modules/rezygisk/lib" LP_SELECT("", "64") "/libzygisk.so";
+  if (!inject_on_main(pid, lib_path, libc_init_resolved, libc_init_got_slot, tango_flag)) {
+    LOGE("failed to inject");
 
-      return false;
-    }
+    return false;
+  }
 
-    LOGD("inject done, continue process");
-    if (kill(pid, SIGCONT)) {
-      PLOGE("kill");
+  LOGD("inject done, continue process");
+  if (kill(pid, SIGCONT)) {
+    PLOGE("kill");
 
-      return false;
-    }
+    return false;
+  }
 
+  CONT_OR_DIE
+  WAIT_OR_DIE
+
+  if (STOPPED_WITH(SIGTRAP, PTRACE_EVENT_STOP)) {
     CONT_OR_DIE
     WAIT_OR_DIE
+  }
 
-    if (STOPPED_WITH(SIGTRAP, PTRACE_EVENT_STOP)) {
-      CONT_OR_DIE
-      WAIT_OR_DIE
+  if (STOPPED_WITH(SIGCONT, 0)) {
+    LOGD("received SIGCONT");
+
+    if (ptrace(PTRACE_SYSCALL, pid, 0, 0) == -1) {
+      PLOGE("PTRACE_SYSCALL before detach");
+      ptrace(PTRACE_DETACH, pid, 0, SIGCONT);
+      return false;
     }
 
-    if (STOPPED_WITH(SIGCONT, 0)) {
-      LOGD("received SIGCONT");
+    WAIT_OR_DIE
 
-      if (ptrace(PTRACE_SYSCALL, pid, 0, 0) == -1) {
-        PLOGE("PTRACE_SYSCALL before detach");
-        ptrace(PTRACE_DETACH, pid, 0, SIGCONT);
-        return false;
-      }
-
-      WAIT_OR_DIE
-
-      if (ptrace(PTRACE_DETACH, pid, 0, SIGCONT) == -1) {
-        PLOGE("PTRACE_DETACH");
-        return false;
-      }
-    } else {
-      char status_str[64];
-      parse_status(status, status_str, sizeof(status_str));
-
-      LOGE("Expected SIGCONT/EVENT_STOP after resume, found: %s", status_str);
-
-      ptrace(PTRACE_DETACH, pid, 0, SIGCONT);
-
+    if (ptrace(PTRACE_DETACH, pid, 0, SIGCONT) == -1) {
+      PLOGE("PTRACE_DETACH");
       return false;
     }
   } else {
     char status_str[64];
     parse_status(status, status_str, sizeof(status_str));
 
-    LOGE("Expected SIGSTOP (event: EVENT_STOP), found: %s", status_str);
+    LOGE("Expected SIGCONT/EVENT_STOP after resume, found: %s", status_str);
 
-    ptrace(PTRACE_DETACH, pid, 0, 0);
+    ptrace(PTRACE_DETACH, pid, 0, SIGCONT);
 
     return false;
   }
