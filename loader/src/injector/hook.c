@@ -1031,6 +1031,8 @@ static bool api_plt_hook_commit(void) {
   for (size_t i = 0; i < map_infos->length; i++) {
     struct map_entry *map = &map_infos->maps[i];
     if (!map->path || map->offset != 0 || !map->is_private || !(map->perms & PROT_READ)) continue;
+    if (map->end <= map->start || (size_t)(map->end - map->start) < sizeof(ElfW(Ehdr)) ||
+        memcmp((const void *)map->start, ELFMAG, SELFMAG) != 0) continue;
 
     for (size_t r = 0; r < g_ctx->register_info_count; r++) {
       struct register_info *reg = &g_ctx->register_info[r];
