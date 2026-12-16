@@ -865,6 +865,53 @@ static struct maps_info *get_loaded_libraries(void) {
   return maps;
 }
 
+static void *nativePreFork_orig = NULL;
+static jmethodID system_gc_mid = NULL;
+static bool zygote_heap_dirty = false;
+
+typedef jlong (*nativePreFork_fn)(JNIEnv *, jclass);
+
+static jlong nativePreFork_hook(JNIEnv *env, jclass clazz) {
+  if (zygote_heap_dirty) {
+    zygote_heap_dirty = false;
+    if (system_gc_mid) {
+      jclass sys_cls = (*env)->FindClass(env, "java/lang/System");
+      if (sys_cls) {
+        (*env)->CallStaticVoidMethod(env, sys_cls, system_gc_mid);
+        (*env)->DeleteLocalRef(env, sys_cls);
+      }
+      if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    }
+  }
+
+  return ((nativePreFork_fn)nativePreFork_orig)(env, clazz);
+}
+
+static void hook_zygote_prefork(JNIEnv *env) {
+  jclass sys_cls = (*env)->FindClass(env, "java/lang/System");
+  if (!sys_cls) {
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    return;
+  }
+  jmethodID gc_mid = (*env)->GetStaticMethodID(env, sys_cls, "gc", "()V");
+  (*env)->DeleteLocalRef(env, sys_cls);
+  if (!gc_mid) {
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    return;
+  }
+
+  system_gc_mid = gc_mid;
+
+  JNINativeMethod method = { "nativePreFork", "()J", (void *)&nativePreFork_hook };
+  hook_jni_methods_internal(env, "dalvik/system/ZygoteHooks", &method, 1, true);
+  if (!method.fnPtr) {
+    system_gc_mid = NULL;
+    return;
+  }
+
+  nativePreFork_orig = method.fnPtr;
+}
+
 static void initialize_jni_hook(void) {
   jint (*get_created_java_vms)(JavaVM **, jsize, jsize *) = (jint (*)(JavaVM **, jsize, jsize *))dlsym(RTLD_DEFAULT, "JNI_GetCreatedJavaVMs");
   if (!get_created_java_vms) {
@@ -941,6 +988,7 @@ static void initialize_jni_hook(void) {
 
   can_hook_jni = true;
   do_hook_zygote(env);
+  hook_zygote_prefork(env);
 
   /* INFO: ART leaks through libc strings from ReZygisk. We immediately
              clear them here. */
@@ -1642,7 +1690,12 @@ static void rz_nativeForkAndSpecialize_pre(struct zygisk_context *ctx) {
   FLAG_SET(ctx, APP_FORK_AND_SPECIALIZE);
 
   rz_fork_pre(ctx);
-  if (!is_zygote_child(ctx)) return;
+  if (!is_zygote_child(ctx)) {
+    if (ctx->args.app && ctx->args.app->uid && *ctx->args.app->uid >= 10000) {
+      zygote_heap_dirty = true;
+    }
+    return;
+  }
 
 #ifndef NDEBUG
   if (ctx->args.app->nice_name && *ctx->args.app->nice_name) {
