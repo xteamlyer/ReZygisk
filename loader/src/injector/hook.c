@@ -273,7 +273,7 @@ struct FileDescriptorInfo {
      - https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-14.0.0_r1/core/jni/fd_utils.cpp#544
      - https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-14.0.0_r1/core/jni/com_android_internal_os_Zygote.cpp#2329
 */
-DCL_HOOK_FUNC(void, _ZNK18FileDescriptorInfo14ReopenOrDetach, void *_this, void *fail_fn) {
+DCL_HOOK_FUNC(bool, _ZNK18FileDescriptorInfo14ReopenOrDetach, void *_this, void *fail_fn) {
   const int fd = *(const int *)((uintptr_t)_this + offsetof(struct FileDescriptorInfo, fd));
   const void *file_path_std_string = (const void *)((uintptr_t)_this + offsetof(struct FileDescriptorInfo, file_path_storage));
   const char *file_path = read_std_string(file_path_std_string);
@@ -287,11 +287,11 @@ DCL_HOOK_FUNC(void, _ZNK18FileDescriptorInfo14ReopenOrDetach, void *_this, void 
 
     close(fd);
 
-    return;
+    return true;
   }
 
   bypass_fd_check:
-    old__ZNK18FileDescriptorInfo14ReopenOrDetach(_this, fail_fn);
+    return old__ZNK18FileDescriptorInfo14ReopenOrDetach(_this, fail_fn);
 }
 
 /* INFO: Android 18 split ReopenOrDetach into ReopenFile (skips O_PATH) and DetachSocket. */
@@ -1025,6 +1025,8 @@ static bool api_plt_hook_commit(void) {
     return false;
   }
 
+  bool reg_matched[MAX_REGISTER_INFO] = { false };
+  bool reg_hooked[MAX_REGISTER_INFO] = { false };
   bool any_failed = false;
   for (size_t i = 0; i < map_infos->length; i++) {
     struct map_entry *map = &map_infos->maps[i];
@@ -1046,13 +1048,23 @@ static bool api_plt_hook_commit(void) {
       }
 
       if (!ignored) {
-        if (!plti_add_manual_lib(&plti_ctx, map->path, map->start) ||
-            !plti_add_hook(&plti_ctx, map->path, reg->symbol, reg->callback, reg->backup)) {
-          LOGE("Failed to register PLT hook for %s in %s", reg->symbol, map->path);
-
+        reg_matched[r] = true;
+        if (!plti_add_manual_lib(&plti_ctx, map->path, map->start)) {
+          LOGE("Failed to register manual lib %s for PLT hook %s", map->path, reg->symbol);
           any_failed = true;
+        } else if (plti_add_hook(&plti_ctx, map->path, reg->symbol, reg->callback, reg->backup)) {
+          reg_hooked[r] = true;
+        } else {
+          LOGD("PLT hook %s not registered in %s", reg->symbol, map->path);
         }
       }
+    }
+  }
+
+  for (size_t r = 0; r < g_ctx->register_info_count; r++) {
+    if (reg_matched[r] && !reg_hooked[r]) {
+      LOGE("Failed to register PLT hook for %s in any matched library", g_ctx->register_info[r].symbol);
+      any_failed = true;
     }
   }
 
@@ -1288,6 +1300,7 @@ static void rz_fork_pre(struct zygisk_context *ctx) {
   DIR *dir = opendir("/proc/self/fd");
   if (!dir) {
     PLOGE("Failed to open /proc/self/fd");
+    FLAG_SET(ctx, SKIP_FD_SANITIZATION);
 
     return;
   }

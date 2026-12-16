@@ -296,7 +296,7 @@ static int spawn_companion(char *restrict argv[], char *restrict name, int lib_f
 }
 
 /* WARNING: Dynamic memory based */
-void zygiskd_start(char *restrict argv[]) {
+int zygiskd_start(char *restrict argv[]) {
   /* INFO: When implementation is None or Multiple, it won't set the values
             for the context, causing it to have garbage values. In response
             to that, "= { 0 }" is used to ensure that the values are clean. */
@@ -341,7 +341,7 @@ void zygiskd_start(char *restrict argv[]) {
       free_modules(&context);
       root_impl_cleanup();
 
-      return;
+      return 1;
     }
 
     message->cmd = DAEMON_SET_INFO;
@@ -372,7 +372,7 @@ void zygiskd_start(char *restrict argv[]) {
 
     root_impl_cleanup();
 
-    return;
+    return 1;
   }
 
   struct sigaction sa = { .sa_handler = SIG_IGN };
@@ -674,4 +674,6 @@ void zygiskd_start(char *restrict argv[]) {
   reset_mns_fds();
   free_modules(&context);
   root_impl_cleanup();
+
+  return 1;
 }

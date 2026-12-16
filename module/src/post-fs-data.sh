@@ -2,7 +2,10 @@
 
 set -e
 
-MODDIR=$(cd "${0%/*}" && pwd)
+case "$0" in
+  */*) MODDIR=$(cd "${0%/*}" && pwd) ;;
+  *)   MODDIR=$(pwd) ;;
+esac
 cd "$MODDIR"
 
 create_sys_perm() {

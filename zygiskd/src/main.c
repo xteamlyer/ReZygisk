@@ -68,7 +68,6 @@ int main(int argc, char *argv[]) {
     return 1;
   }
   root_impls_setup(true);
-  zygiskd_start(argv);
 
-  return 0;
+  return zygiskd_start(argv);
 }

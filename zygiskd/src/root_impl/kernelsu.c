@@ -181,6 +181,8 @@ bool ksu_uid_granted_root(uid_t uid) {
     return granted;
   }
 
+  if (ksu_fd == -1) return false;
+
   struct ksu_uid_granted_root_cmd cmd = {
     .uid = uid,
     .granted = 0
@@ -205,6 +207,8 @@ bool ksu_uid_should_umount(uid_t uid) {
 
     return should_umount;
   }
+
+  if (ksu_fd == -1) return false;
 
   struct ksu_uid_should_umount_cmd cmd = {
     .uid = uid,
@@ -247,6 +251,8 @@ bool ksu_uid_is_manager(uid_t uid) {
 
     return APP_ID(uid) == manager_uid;
   }
+
+  if (ksu_fd == -1) return false;
 
   /* INFO: If it uses ioctl, it already has support to get manager UID operation */
   struct ksu_get_manager_uid_cmd cmd = { 0 };
