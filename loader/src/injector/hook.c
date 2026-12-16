@@ -491,6 +491,9 @@ static jmethodID member_getModifiers = NULL;
 static void hook_jni_methods_internal(JNIEnv *env, const char *clz, JNINativeMethod *methods, int numMethods, bool stash_pages) {
   if (!can_hook_jni || !env || !clz || !methods || numMethods <= 0) return;
 
+  size_t num_methods = (size_t)numMethods;
+  if (num_methods > SIZE_MAX / sizeof(JNINativeMethod)) return;
+
   jclass clazz = (*env)->FindClass(env, clz);
   if (!clazz) {
     (*env)->ExceptionClear(env);
@@ -505,7 +508,7 @@ static void hook_jni_methods_internal(JNIEnv *env, const char *clz, JNINativeMet
   JNINativeMethod stack_hooks[32];
   JNINativeMethod *hooks = stack_hooks;
   if (numMethods > 32) {
-    hooks = malloc((size_t)numMethods * sizeof(JNINativeMethod));
+    hooks = malloc(num_methods * sizeof(JNINativeMethod));
     if (!hooks) {
       LOGE("Failed to allocate JNI hook array for %d methods", numMethods);
       for (int i = 0; i < numMethods; i++) {
@@ -1348,7 +1351,6 @@ static void rz_sanitize_fds(struct zygisk_context *ctx) {
         }
 
         if (copied) {
-          if (fdsToIgnore) (*ctx->env)->DeleteLocalRef(ctx->env, fdsToIgnore);
           (*ctx->env)->SetIntArrayRegion(ctx->env, newArray, len, (jsize)ctx->exempted_fds_count, ctx->exempted_fds);
           *ctx->args.app->fds_to_ignore = newArray;
           FLAG_SET(ctx, SKIP_FD_SANITIZATION);

@@ -39,8 +39,8 @@ struct kernel_version parse_kversion(void) {
     return (struct kernel_version) { 0 };
   }
 
-  struct kernel_version version;
-  if (sscanf(uts.release, "%hhu.%u.%u", &version.major, &version.minor, &version.patch) != 3) {
+  struct kernel_version version = { 0 };
+  if (sscanf(uts.release, "%hhu.%u.%u", &version.major, &version.minor, &version.patch) < 2) {
     LOGE("Failed to parse kernel version");
 
     return (struct kernel_version) { 0 };

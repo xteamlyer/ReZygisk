@@ -48,6 +48,7 @@ struct ksu_get_manager_uid_cmd {
 
 struct ksu_set_feature_cmd {
   uint32_t feature_id;
+  uint32_t _pad;
   uint64_t value;
 };
 
@@ -115,8 +116,9 @@ void ksu_get_existence(struct root_impl_state *state, bool configure_umount) {
       /* INFO: CMD_GET_MANAGER_UID is a KernelSU Next feature, however we won't
                 limit to KernelSU Next only in case other forks wish to implement
                 it. */
+      uid_t probe_uid = 0;
       reply_ok = 0;
-      prctl(KSU_INSTALL_MAGIC1, CMD_GET_MANAGER_UID, NULL, NULL, &reply_ok);
+      prctl(KSU_INSTALL_MAGIC1, CMD_GET_MANAGER_UID, &probe_uid, NULL, &reply_ok);
 
       if (reply_ok == KSU_INSTALL_MAGIC1) {
         LOGI("KernelSU implementation supports CMD_GET_MANAGER_UID.");
@@ -146,6 +148,7 @@ void ksu_get_existence(struct root_impl_state *state, bool configure_umount) {
   if (configure_umount) {
     struct ksu_set_feature_cmd cmd = {
       .feature_id = 1, /* INFO: kernel_umount */
+      ._pad = 0,
       .value = 0
     };
 
@@ -158,10 +161,10 @@ void ksu_get_existence(struct root_impl_state *state, bool configure_umount) {
   }
 
   struct ksu_get_hook_mode_cmd hook_mode_cmd = { 0 };
-  ioctl(ksu_fd, KSU_IOCTL_GET_HOOK_MODE, &hook_mode_cmd);
-
-  if (hook_mode_cmd.mode[0] != '\0') state->variant = KNext;
-  else state->variant = KOfficial;
+  if (ioctl(ksu_fd, KSU_IOCTL_GET_HOOK_MODE, &hook_mode_cmd) == 0 && hook_mode_cmd.mode[0] != '\0')
+    state->variant = KNext;
+  else
+    state->variant = KOfficial;
 
   variant = state->variant;
   state->state = Supported;

@@ -64,6 +64,16 @@ void *entry_thread(void *arg) {
     return NULL;
   }
 
+  ssize_t ack_ret = write_uint8_t(fd, 1);
+  if (ack_ret != (ssize_t)sizeof(uint8_t)) {
+    LOGE("Failed to send client_fd ack in ZygiskdCompanion: Expected %zu, got %zd", sizeof(uint8_t), ack_ret);
+
+    close(fd);
+    free(args);
+
+    return NULL;
+  }
+
   module_entry(fd);
 
   /* INFO: Only attempt to close the client fd if it appears to be the same file
@@ -151,20 +161,11 @@ void companion_entry(int fd) {
 
     LOGI("New companion request. Module name: %s, Client fd: %d", name, client_fd);
 
-    ret = write_uint8_t(client_fd, 1);
-    if (ret != sizeof(uint8_t)) {
-      LOGE("Failed to send client_fd in ZygiskdCompanion: Expected %zu, got %zd", sizeof(uint8_t), ret);
-
-      free(args);
-      close(client_fd);
-
-      continue;
-    }
-
     pthread_t thread;
     if (pthread_create(&thread, NULL, entry_thread, (void *)args) != 0) {
       LOGE(" - Failed to create thread for companion module");
 
+      write_uint8_t(client_fd, 0);
       close(client_fd);
       free(args);
 

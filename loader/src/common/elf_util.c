@@ -217,7 +217,8 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
     return NULL;
   }
 
-  if (memcmp(img->header->e_ident, ELFMAG, SELFMAG) != 0) {
+  if (memcmp(img->header->e_ident, ELFMAG, SELFMAG) != 0 ||
+      img->header->e_ident[EI_CLASS] != LP_SELECT(ELFCLASS32, ELFCLASS64)) {
     LOGE("Invalid ELF header for %s", elf);
 
     ElfImg_destroy(img);
@@ -245,9 +246,13 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
   if (img->section_header && img->header->e_shstrndx != SHN_UNDEF) {
     if (img->header->e_shstrndx < img->header->e_shnum) {
       ElfW(Shdr) *shstrtab_hdr = (ElfW(Shdr) *)((uintptr_t)img->section_header + (size_t)img->header->e_shstrndx * img->header->e_shentsize);
-      if (shstrtab_hdr->sh_offset < img->size && shstrtab_hdr->sh_size <= img->size - shstrtab_hdr->sh_offset) {
-        section_str = offsetOf_char(img->header, shstrtab_hdr->sh_offset);
-        section_str_size = shstrtab_hdr->sh_size;
+      if (shstrtab_hdr->sh_offset < img->size && shstrtab_hdr->sh_size > 0 &&
+          shstrtab_hdr->sh_size <= img->size - shstrtab_hdr->sh_offset) {
+        char *candidate = offsetOf_char(img->header, shstrtab_hdr->sh_offset);
+        if (candidate[shstrtab_hdr->sh_size - 1] == '\0') {
+          section_str = candidate;
+          section_str_size = shstrtab_hdr->sh_size;
+        }
       }
     } else {
       LOGW("Section header string table index (%u) out of bounds (%u)", img->header->e_shstrndx, img->header->e_shnum);

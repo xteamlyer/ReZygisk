@@ -88,4 +88,6 @@ void stringify_root_impl_name(struct root_impl impl, char *restrict output);
 
 int save_mns_fd(int pid, enum MountNamespaceState mns_state);
 
+void reset_mns_fds(void);
+
 #endif /* UTILS_H */

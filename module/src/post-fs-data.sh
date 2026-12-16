@@ -2,13 +2,13 @@
 
 set -e
 
-MODDIR=${0%/*}
+MODDIR=$(cd "${0%/*}" && pwd)
 cd "$MODDIR"
 
 create_sys_perm() {
   mkdir -p "$1"
   chmod 511 "$1"
-  chcon u:object_r:system_file:s0 "$1"
+  chcon u:object_r:system_file:s0 "$1" 2>/dev/null || true
 }
 
 export TMP_PATH=/data/adb/rezygisk

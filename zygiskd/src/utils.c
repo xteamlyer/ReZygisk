@@ -560,8 +560,10 @@ static bool umount_root(void) {
     struct mountinfo mount = mounts.mounts[i];
 
     bool should_unmount = false;
+    size_t modules_prefix_len = sizeof("/data/adb/modules") - 1;
     if (strcmp(mount.source, "KSU") == 0) should_unmount = true;
-    else if (strncmp(mount.target, "/data/adb/modules", sizeof("/data/adb/modules") - 1) == 0) should_unmount = true;
+    else if (strncmp(mount.target, "/data/adb/modules", modules_prefix_len) == 0 &&
+             (mount.target[modules_prefix_len] == '\0' || mount.target[modules_prefix_len] == '/')) should_unmount = true;
     else if (strncmp(mount.root, "/adb/modules/", sizeof("/adb/modules/") - 1) == 0) should_unmount = true;
 
     if (!should_unmount) continue;
@@ -596,10 +598,21 @@ static bool umount_root(void) {
   return true;
 }
 
-int save_mns_fd(int pid, enum MountNamespaceState mns_state) {
-  static int clean_namespace_fd = -1;
-  static int mounted_namespace_fd = -1;
+static int clean_namespace_fd = -1;
+static int mounted_namespace_fd = -1;
 
+void reset_mns_fds(void) {
+  if (clean_namespace_fd != -1) {
+    close(clean_namespace_fd);
+    clean_namespace_fd = -1;
+  }
+  if (mounted_namespace_fd != -1) {
+    close(mounted_namespace_fd);
+    mounted_namespace_fd = -1;
+  }
+}
+
+int save_mns_fd(int pid, enum MountNamespaceState mns_state) {
   if (mns_state != Clean && mns_state != Mounted) {
     LOGE("Invalid mount namespace state: %d", (int)mns_state);
     return -1;

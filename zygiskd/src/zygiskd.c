@@ -414,11 +414,14 @@ void zygiskd_start(char *restrict argv[]) {
       }
       case ZygoteRestart: {
         for (size_t i = 0; i < context.len; i++) {
-          if (context.modules[i].companion <= -1) continue;
+          if (context.modules[i].companion < 0) continue;
 
           close(context.modules[i].companion);
           context.modules[i].companion = -1;
         }
+
+        reset_mns_fds();
+        first_process = true;
 
         break;
       }
@@ -668,6 +671,7 @@ void zygiskd_start(char *restrict argv[]) {
   }
 
   close(socket_fd);
+  reset_mns_fds();
   free_modules(&context);
   root_impl_cleanup();
 }
