@@ -202,11 +202,13 @@ static bool update_mnt_ns(enum mount_namespace_state mns_state, bool dry_run) {
     return false;
   }
 
+#ifndef NDEBUG
   char *mns_state_str = "unknown";
   if (mns_state == Clean) mns_state_str = "clean";
   if (mns_state == Mounted) mns_state_str = "mounted";
 
   LOGD("set mount namespace to [%s] fd=[%d]: %s", ns_path, updated_ns, mns_state_str);
+#endif
 
   if (setns(updated_ns, CLONE_NEWNS) == -1) {
     PLOGE("Failed to set mount namespace [%s]", ns_path);
@@ -1578,6 +1580,28 @@ static void rz_run_modules_post(struct zygisk_context *ctx) {
     LOGD("Modules unloaded: %zu/%zu", modules_unloaded, zygisk_module_length);
 }
 
+static uid_t resolve_effective_uid(JNIEnv *env, uid_t uid, jstring *app_data_dir) {
+  if (IS_ISOLATED_SERVICE(uid) && app_data_dir && *app_data_dir) {
+    const char *data_dir = (*env)->GetStringUTFChars(env, *app_data_dir, NULL);
+    if (data_dir) {
+      struct stat st;
+      if (stat(data_dir, &st) == 0) {
+        uid = st.st_uid;
+        LOGD("Isolated service being related to UID %d, app data dir: %s", uid, data_dir);
+      } else {
+        PLOGE("Failed to stat app data directory [%s]", data_dir);
+      }
+
+      (*env)->ReleaseStringUTFChars(env, *app_data_dir, data_dir);
+    } else {
+      if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+      LOGE("Failed to get app data directory");
+    }
+  }
+
+  return uid;
+}
+
 static void rz_app_specialize_pre(struct zygisk_context *ctx) {
   FLAG_SET(ctx, APP_SPECIALIZE);
 
@@ -1593,24 +1617,7 @@ static void rz_app_specialize_pre(struct zygisk_context *ctx) {
              and even if so, it should not impact in detections, performance or
              any area.
   */
-  uid_t uid = *ctx->args.app->uid;
-  if (IS_ISOLATED_SERVICE(uid) && ctx->args.app->app_data_dir && *ctx->args.app->app_data_dir) {
-    const char *data_dir = (*ctx->env)->GetStringUTFChars(ctx->env, *ctx->args.app->app_data_dir, NULL);
-    if (data_dir) {
-      struct stat st;
-      if (stat(data_dir, &st) == 0) {
-        uid = st.st_uid;
-        LOGD("Isolated service being related to UID %d, app data dir: %s", uid, data_dir);
-      } else {
-        PLOGE("Failed to stat app data directory [%s]", data_dir);
-      }
-
-      (*ctx->env)->ReleaseStringUTFChars(ctx->env, *ctx->args.app->app_data_dir, data_dir);
-    } else {
-      if ((*ctx->env)->ExceptionCheck(ctx->env)) (*ctx->env)->ExceptionClear(ctx->env);
-      LOGE("Failed to get app data directory");
-    }
-  }
+  uid_t uid = resolve_effective_uid(ctx->env, (uid_t)*ctx->args.app->uid, ctx->args.app->app_data_dir);
 
   ctx->info_flags = rezygiskd_get_process_flags(uid);
   if ((ctx->info_flags & PROCESS_IS_FIRST_STARTED) == PROCESS_IS_FIRST_STARTED &&
@@ -1695,13 +1702,15 @@ static void rz_nativeForkAndSpecialize_pre(struct zygisk_context *ctx) {
 
   rz_fork_pre(ctx);
   if (!is_zygote_child(ctx)) {
-    /* INFO: Only schedule a pre-fork GC when a root-granted or manager app was launched,
-               avoiding a synchronous System.gc() on normal app launches. */
+    /* INFO: Only schedule a pre-fork GC when a root-granted or manager app (including
+               isolated WebView/WebUI renderers) was launched, avoiding synchronous GC
+               on normal app launches. */
     if (!zygote_heap_dirty && ctx->args.app && ctx->args.app->uid && *ctx->args.app->uid >= 10000) {
-      uid_t app_uid = (uid_t)*ctx->args.app->uid;
+      uid_t app_uid = resolve_effective_uid(ctx->env, (uid_t)*ctx->args.app->uid, ctx->args.app->app_data_dir);
       if ((app_uid % 100000u) >= 10000u && rezygiskd_is_root_or_manager(app_uid)) {
         zygote_heap_dirty = true;
       }
+      registers_clear();
     }
     return;
   }
@@ -1748,6 +1757,7 @@ static void rz_cleanup(struct zygisk_context *ctx) {
 
   if (!is_zygote_child(ctx)) {
     pthread_mutex_destroy(&ctx->hook_info_lock);
+    registers_clear();
     return;
   }
 

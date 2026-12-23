@@ -73,6 +73,7 @@ static bool supports_manager_uid_retrieval = false;
 static bool ksu_uses_new_ksuctl = false;
 static uid_t cached_legacy_manager_uid = 0;
 static time_t cached_legacy_manager_ts = 0;
+static bool cached_legacy_manager_valid = false;
 
 void ksu_get_existence(struct root_impl_state *state, bool configure_umount) {
   char platform[PROP_VALUE_MAX] = { 0 };
@@ -247,9 +248,10 @@ bool ksu_uid_is_manager(uid_t uid) {
 
     struct timespec now = { 0 };
     clock_gettime(CLOCK_MONOTONIC, &now);
-    if (cached_legacy_manager_uid == 0 || (now.tv_sec - cached_legacy_manager_ts) >= 60) {
+    if (!cached_legacy_manager_valid || (now.tv_sec - cached_legacy_manager_ts) >= 60) {
       cached_legacy_manager_uid = uid_from_pkg(ksu_manager_pkgs[variant]);
       cached_legacy_manager_ts = now.tv_sec;
+      cached_legacy_manager_valid = true;
     }
 
     if (!cached_legacy_manager_uid) {
@@ -284,4 +286,5 @@ void ksu_cleanup(void) {
   }
   cached_legacy_manager_uid = 0;
   cached_legacy_manager_ts = 0;
+  cached_legacy_manager_valid = false;
 }

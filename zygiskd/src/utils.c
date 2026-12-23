@@ -777,7 +777,6 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state) {
   }
 
   close(socket_parent);
-  socket_parent = -1;
 
   do {
     wret = waitpid(fork_pid, NULL, 0);
@@ -790,8 +789,7 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state) {
     return -1;
   }
 
-  if (mns_state == Clean) clean_namespace_fd = ns_fd;
-  else if (mns_state == Mounted) mounted_namespace_fd = ns_fd;
+  clean_namespace_fd = ns_fd;
 
   return ns_fd;
 

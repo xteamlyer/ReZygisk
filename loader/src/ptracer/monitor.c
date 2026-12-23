@@ -677,10 +677,12 @@ static void release_tracked_pids(bool force_detach) {
 
     if (force_detach) {
       int st = 0;
-      pid_t w = TEMP_FAILURE_RETRY(waitpid(p, &st, __WALL | WNOHANG));
-      int sig = (w == p && WIFSTOPPED(st) && WPTEVENT(st) == 0) ? WSTOPSIG(st) : 0;
-      if (sig == SIGSTOP || sig == SIGTSTP || sig == SIGTTIN || sig == SIGTTOU) sig = 0;
-      ptrace(PTRACE_DETACH, p, 0, sig);
+      pid_t w = TEMP_FAILURE_RETRY(waitpid(p, &st, __WALL));
+      if (w == p && WIFSTOPPED(st)) {
+        int sig = (WPTEVENT(st) == 0) ? WSTOPSIG(st) : 0;
+        if (sig == SIGSTOP || sig == SIGTSTP || sig == SIGTTIN || sig == SIGTTOU) sig = 0;
+        ptrace(PTRACE_DETACH, p, 0, sig);
+      }
       sigchld_process[i] = 0;
     }
   }

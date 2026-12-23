@@ -22,6 +22,10 @@
 
 #include "utils.h"
 
+#ifdef __aarch64__
+  #define AARCH64_PSTATE_BTYPE_MASK (3ull << 10)
+#endif
+
 ssize_t write_proc(int pid, uintptr_t remote_addr, const void *buf, size_t len) {
   LOGV("write to remote addr %" PRIxPTR " size %zu", remote_addr, len);
 
@@ -285,6 +289,7 @@ uintptr_t remote_call(int pid, struct user_regs_struct *regs, uintptr_t func_add
 
     regs->regs[30] = return_addr;
     regs->REG_IP = func_addr;
+    regs->pstate &= ~AARCH64_PSTATE_BTYPE_MASK;
   #elif defined(__arm__)
     for (size_t i = 0; i < args_size && i < 4; i++) {
       regs->uregs[i] = args[i];
@@ -819,10 +824,6 @@ bool ptrace_poke_uintptr(pid_t pid, uintptr_t addr, uintptr_t value) {
 
   return true;
 }
-
-#ifdef __aarch64__
-  #define AARCH64_PSTATE_BTYPE_MASK (3ull << 10)
-#endif
 
 bool wait_for_ptrace_syscall_stop(int pid, int *status) {
   int stop_retries = 0;

@@ -19,11 +19,12 @@ static int rezygiskd_connect(uint8_t retry) {
     .sun_family = AF_UNIX,
     .sun_path = { 0 }
   };
+  int res_fd = -1;
   int n = snprintf(addr.sun_path, sizeof(addr.sun_path), "%s/%s", TMP_PATH, SOCKET_FILE_NAME);
   if (n < 0 || (size_t)n >= sizeof(addr.sun_path)) {
     LOGE("Socket path too long");
 
-    return -1;
+    goto out;
   }
 
   unsigned int attempts = retry ? (unsigned int)retry : 1u;
@@ -32,7 +33,7 @@ static int rezygiskd_connect(uint8_t retry) {
     if (fd == -1) {
       PLOGE("socket");
 
-      return -1;
+      goto out;
     }
 
     int ret = TEMP_FAILURE_RETRY(connect(fd, (struct sockaddr *)&addr, sizeof(addr)));
@@ -41,16 +42,20 @@ static int rezygiskd_connect(uint8_t retry) {
 
       close(fd);
 
-      if (i + 1 == attempts) return -1;
+      if (i + 1 == attempts) goto out;
 
       sleep(1);
       continue;
     }
 
-    return fd;
+    res_fd = fd;
+    goto out;
   }
 
-  return -1;
+out:
+  memset(&addr, 0, sizeof(addr));
+  __asm__ volatile("" : : "r"(&addr) : "memory");
+  return res_fd;
 }
 
 #define safe_write(fn, expected, name, ret_type)    \

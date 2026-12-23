@@ -274,9 +274,13 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
 
       switch (section_h->sh_type) {
         case SHT_DYNSYM: {
-          dynsym_shdr = section_h;
-          img->dynsym_offset = section_h->sh_offset;
-          img->dynsym_start = offsetOf_Sym(img->header, img->dynsym_offset);
+          if (entsize == sizeof(ElfW(Sym))) {
+            dynsym_shdr = section_h;
+            img->dynsym_offset = section_h->sh_offset;
+            img->dynsym_start = offsetOf_Sym(img->header, img->dynsym_offset);
+          } else {
+            LOGW("Section %s has invalid sh_entsize %zu", sname, entsize);
+          }
 
           break;
         }
@@ -286,7 +290,7 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
             img->symtab_offset = section_h->sh_offset;
             img->symtab_size = section_h->sh_size;
 
-            if (entsize >= sizeof(ElfW(Sym))) img->symtab_count = img->symtab_size / entsize;
+            if (entsize == sizeof(ElfW(Sym))) img->symtab_count = img->symtab_size / entsize;
             else {
               LOGW("Section %s has invalid sh_entsize %zu", sname, entsize);
               img->symtab_count = 0;
@@ -388,11 +392,17 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
       ElfW(Shdr) *linked_strtab = (ElfW(Shdr) *)((uintptr_t)shdr_base + (size_t)dynsym_shdr->sh_link * img->header->e_shentsize);
 
       if (linked_strtab->sh_type == SHT_STRTAB &&
+          linked_strtab->sh_size > 0 &&
           linked_strtab->sh_offset <= img->size &&
           linked_strtab->sh_size <= img->size - linked_strtab->sh_offset) {
-        img->strtab = linked_strtab;
-        img->symstr_offset = linked_strtab->sh_offset;
-        img->strtab_start = (void *)offsetOf_char(img->header, img->symstr_offset);
+        char *candidate = offsetOf_char(img->header, linked_strtab->sh_offset);
+        if (candidate[linked_strtab->sh_size - 1] == '\0') {
+          img->strtab = linked_strtab;
+          img->symstr_offset = linked_strtab->sh_offset;
+          img->strtab_start = (void *)candidate;
+        } else {
+          LOGW("Section %u linked by .dynsym is not NUL-terminated", dynsym_shdr->sh_link);
+        }
       } else {
         LOGW("Section %u linked by .dynsym is invalid SHT_STRTAB (type %u)", dynsym_shdr->sh_link, linked_strtab->sh_type);
       }
@@ -408,9 +418,16 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
       ElfW(Shdr) *linked_strtab = (ElfW(Shdr) *)((uintptr_t)shdr_base + (size_t)symtab_shdr->sh_link * img->header->e_shentsize);
 
       if (linked_strtab->sh_type == SHT_STRTAB &&
+          linked_strtab->sh_size > 0 &&
           linked_strtab->sh_offset <= img->size &&
           linked_strtab->sh_size <= img->size - linked_strtab->sh_offset) {
-        img->symstr_offset_for_symtab = linked_strtab->sh_offset;
+        char *candidate = offsetOf_char(img->header, linked_strtab->sh_offset);
+        if (candidate[linked_strtab->sh_size - 1] == '\0') {
+          img->symstr_offset_for_symtab = linked_strtab->sh_offset;
+        } else {
+          LOGW("Section %u linked by .symtab is not NUL-terminated", symtab_shdr->sh_link);
+          img->symstr_offset_for_symtab = 0;
+        }
       } else {
         LOGW("Section %u linked by .symtab is invalid SHT_STRTAB (type %u)", symtab_shdr->sh_link, linked_strtab->sh_type);
 
@@ -519,6 +536,7 @@ bool _load_symtabs(ElfImg *img) {
     }
   }
 
+  img->symtabs_count_ = current_valid_index;
   return true;
 }
 

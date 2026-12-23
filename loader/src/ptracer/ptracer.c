@@ -173,7 +173,8 @@ bool inject_on_main(int pid, const char *lib_path, uintptr_t libc_init_target, u
 #define CONT_OR_DIE                           \
   if (ptrace(PTRACE_CONT, pid, 0, 0) == -1) { \
     PLOGE("cont");                            \
-    ptrace(PTRACE_DETACH, pid, 0, SIGCONT);   \
+    kill(pid, SIGKILL);                       \
+    ptrace(PTRACE_DETACH, pid, 0, 0);         \
                                               \
     return false;                             \
   }
@@ -248,7 +249,8 @@ bool trace_zygote(int pid, bool tango_flag, bool do_restart) {
   char *lib_path = "/data/adb/modules/rezygisk/lib" LP_SELECT("", "64") "/libzygisk.so";
   if (!inject_on_main(pid, lib_path, libc_init_resolved, libc_init_got_slot, tango_flag)) {
     LOGE("failed to inject");
-    ptrace(PTRACE_DETACH, pid, 0, SIGCONT);
+    kill(pid, SIGKILL);
+    ptrace(PTRACE_DETACH, pid, 0, 0);
 
     return false;
   }
@@ -261,7 +263,8 @@ bool trace_zygote(int pid, bool tango_flag, bool do_restart) {
   LOGD("inject done, continue process");
   if (kill(pid, SIGCONT)) {
     PLOGE("kill");
-    ptrace(PTRACE_DETACH, pid, 0, SIGCONT);
+    kill(pid, SIGKILL);
+    ptrace(PTRACE_DETACH, pid, 0, 0);
 
     return false;
   }
@@ -281,7 +284,8 @@ bool trace_zygote(int pid, bool tango_flag, bool do_restart) {
         int fwd = (sig == SIGSTOP || sig == SIGTSTP || sig == SIGTTIN || sig == SIGTTOU) ? 0 : sig;
         if (ptrace(PTRACE_CONT, pid, 0, fwd) == -1) {
           PLOGE("cont forward signal");
-          ptrace(PTRACE_DETACH, pid, 0, SIGCONT);
+          kill(pid, SIGKILL);
+          ptrace(PTRACE_DETACH, pid, 0, 0);
           return false;
         }
         WAIT_OR_DIE
@@ -296,18 +300,21 @@ bool trace_zygote(int pid, bool tango_flag, bool do_restart) {
 
     if (ptrace(PTRACE_SYSCALL, pid, 0, 0) == -1) {
       PLOGE("PTRACE_SYSCALL before detach");
-      ptrace(PTRACE_DETACH, pid, 0, SIGCONT);
+      kill(pid, SIGKILL);
+      ptrace(PTRACE_DETACH, pid, 0, 0);
       return false;
     }
 
     if (!wait_for_ptrace_syscall_stop(pid, &status)) {
       LOGE("Failed waiting for syscall stop before detach");
-      ptrace(PTRACE_DETACH, pid, 0, SIGCONT);
+      kill(pid, SIGKILL);
+      ptrace(PTRACE_DETACH, pid, 0, 0);
       return false;
     }
 
     if (ptrace(PTRACE_DETACH, pid, 0, SIGCONT) == -1) {
       PLOGE("PTRACE_DETACH");
+      kill(pid, SIGKILL);
       return false;
     }
   } else {
@@ -316,7 +323,8 @@ bool trace_zygote(int pid, bool tango_flag, bool do_restart) {
 
     LOGE("Expected SIGCONT/EVENT_STOP after resume, found: %s", status_str);
 
-    ptrace(PTRACE_DETACH, pid, 0, SIGCONT);
+    kill(pid, SIGKILL);
+    ptrace(PTRACE_DETACH, pid, 0, 0);
 
     return false;
   }
