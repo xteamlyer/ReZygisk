@@ -333,7 +333,7 @@ function applyHTMLChanges(page, pageId) {
   })
 }
 
-export async function loadPage(pageId) {
+export async function loadPage(pageId, fromPopstate = false) {
   /* INFO: Ignore navigation to the same page or while another transition is still running. */
   const currentPage = whichCurrentPage()
 
@@ -388,16 +388,21 @@ export async function loadPage(pageId) {
       async function miniPageCloseListener(isClick) {
         if (isClosing || isPageTransitioning || activeMiniClose !== miniPageCloseListener) return true
         isClosing = true
+        isPageTransitioning = true
         activeMiniClose = null
 
-        if (isClick) history.back()
+        try {
+          if (isClick) history.back()
 
-        const parentPage = miniPageRegex.exec(pageId)[1]
-        setNavbar(parentPage)
+          const parentPage = miniPageRegex.exec(pageId)[1]
+          setNavbar(parentPage)
 
-        await runMiniPageLeave(pageSpecificContent)
-        unuseHTML(pageSpecificContent, pageId, false)
-        document.getElementById(`${pageId}_css`).media = 'not all'
+          await runMiniPageLeave(pageSpecificContent)
+          unuseHTML(pageSpecificContent, pageId, false)
+          document.getElementById(`${pageId}_css`).media = 'not all'
+        } finally {
+          isPageTransitioning = false
+        }
 
         return true
       }
@@ -470,7 +475,7 @@ export async function loadPage(pageId) {
     isPageTransitioning = false
 
     if (transitionOk) {
-      if (currentPage && pageId === 'home' && currentPage !== 'home')
+      if (!fromPopstate && currentPage && pageId === 'home' && currentPage !== 'home')
         history.back()
       else if (pageId !== 'home' && currentPage === 'home')
         history.pushState(true, '', location.pathname)
@@ -627,5 +632,5 @@ window.addEventListener('unhandledrejection', function (event) {
 window.addEventListener('popstate', async () => {
   if (history.state !== null) return;
 
-  await loadPage('home')
+  await loadPage('home', true)
 })

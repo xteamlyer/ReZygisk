@@ -253,6 +253,11 @@ static bool plti_internal_set_got_entry(struct elf_info *info, uintptr_t got_add
 
     memmove((void *)vma_start, backup_addr, vma_len);
 
+    /* INFO: Restore protection across the full stashed VMA so untouched pages
+               of a multi-page RELRO mapping do not remain writable. */
+    if (mprotect((void *)vma_start, vma_len, restore_prot) == -1)
+      goto fail_stash;
+
     struct stashed_vma *new_stashed = (struct stashed_vma *)realloc(info->stashed_vmas, (info->stashed_vma_count + 1) * sizeof(struct stashed_vma));
     if (!new_stashed) {
       LOGE("Failed to allocate memory for stashed VMAs for library: %s", info->path);

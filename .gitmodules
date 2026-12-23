@@ -1,3 +1,0 @@
-[submodule "CSOLoader"]
-	path = loader/src/external/csoloader
-	url = https://github.com/ThePedroo/CSOLoader

@@ -73,26 +73,29 @@ static void sleb128_decoder_init(struct sleb128_decoder *decoder, const uint8_t 
   decoder->end = buffer + count;
 }
 
-static int64_t sleb128_decode(struct sleb128_decoder *decoder) {
-  int64_t value = 0;
+static bool sleb128_decode(struct sleb128_decoder *decoder, int64_t *out) {
+  uint64_t value = 0;
   size_t shift = 0;
-  uint8_t byte;
+  uint8_t byte = 0;
   const size_t size = sizeof(int64_t) * CHAR_BIT;
 
   do {
-    if (decoder->current >= decoder->end)
-      LOGF("Failed to decode SLEB128: buffer overrun");
+    if (decoder->current >= decoder->end || shift >= size) {
+      LOGE("Failed to decode SLEB128: buffer overrun or overflow");
+      return false;
+    }
 
     byte = *decoder->current++;
-    value |= ((int64_t)(byte & 0x7F)) << shift;
+    value |= ((uint64_t)(byte & 0x7F)) << shift;
     shift += 7;
   } while (byte & 0x80);
 
   if (shift < size && (byte & 0x40)) {
-    value |= -((int64_t)1 << shift);
+    value |= (~(uint64_t)0) << shift;
   }
 
-  return value;
+  *out = (int64_t)value;
+  return true;
 }
 
 
@@ -297,12 +300,14 @@ bool elfutil_get_addr_protection(const struct elf_image *elf, uintptr_t addr, in
   }
   if (!found || prot == 0) return false;
 
+  uint64_t page_size = (uint64_t)getpagesize();
   for (size_t i = 0; i < elf->header_->e_phnum; i++) {
     const ElfW(Phdr) *ph = &elf->program_header_[i];
     if (ph->p_type != PT_GNU_RELRO || ph->p_memsz == 0) continue;
 
-    uint64_t relro_start = (uint64_t)elf->bias_addr_ + (uint64_t)ph->p_vaddr;
-    uint64_t relro_end = relro_start + (uint64_t)ph->p_memsz;
+    /* INFO: Bionic rounds PT_GNU_RELRO to page boundaries when mprotecting to PROT_READ. */
+    uint64_t relro_start = ((uint64_t)elf->bias_addr_ + (uint64_t)ph->p_vaddr) & ~(page_size - 1);
+    uint64_t relro_end = ((uint64_t)elf->bias_addr_ + (uint64_t)ph->p_vaddr + (uint64_t)ph->p_memsz + page_size - 1) & ~(page_size - 1);
     if (relro_end <= relro_start || target < relro_start || target >= relro_end) continue;
 
     prot &= ~PROT_WRITE;
@@ -327,8 +332,8 @@ static bool elfutil_unpack_android_relocs(const struct elf_image *elf, struct an
   struct sleb128_decoder decoder;
   sleb128_decoder_init(&decoder, (const uint8_t *)elf->rel_android_, elf->rel_android_size_);
 
-  int64_t num_relocs_s = sleb128_decode(&decoder);
-  if (num_relocs_s <= 0) return false;
+  int64_t num_relocs_s = 0;
+  if (!sleb128_decode(&decoder, &num_relocs_s) || num_relocs_s <= 0) return false;
   uint64_t num_relocs = (uint64_t)num_relocs_s;
 
   size_t entry_sz = elf->rel_android_is_rela_ ? sizeof(ElfW(Rela)) : sizeof(ElfW(Rel));
@@ -342,16 +347,23 @@ static bool elfutil_unpack_android_relocs(const struct elf_image *elf, struct an
     return false;
   }
 
-  ElfW(Addr) current_offset = (ElfW(Addr))sleb128_decode(&decoder);
+  int64_t init_offset_s = 0;
+  if (!sleb128_decode(&decoder, &init_offset_s)) {
+    free(entries);
+    return false;
+  }
+  ElfW(Addr) current_offset = (ElfW(Addr))init_offset_s;
 
   for (uint64_t i = 0; i < num_relocs; ) {
-    int64_t group_size_s = sleb128_decode(&decoder);
-    if (group_size_s <= 0 || (uint64_t)group_size_s > num_relocs - i) {
+    int64_t group_size_s = 0;
+    int64_t group_flags_s = 0;
+    if (!sleb128_decode(&decoder, &group_size_s) || !sleb128_decode(&decoder, &group_flags_s) ||
+        group_size_s <= 0 || (uint64_t)group_size_s > num_relocs - i) {
       free(entries);
       return false;
     }
     uint64_t group_size = (uint64_t)group_size_s;
-    uint64_t group_flags = (uint64_t)sleb128_decode(&decoder);
+    uint64_t group_flags = (uint64_t)group_flags_s;
 
     size_t group_r_offset_delta = 0;
 
@@ -361,7 +373,12 @@ static bool elfutil_unpack_android_relocs(const struct elf_image *elf, struct an
     const size_t RELOCATION_GROUP_HAS_ADDEND_FLAG = 8;
 
     if (group_flags & RELOCATION_GROUPED_BY_OFFSET_DELTA_FLAG) {
-      group_r_offset_delta = (size_t)sleb128_decode(&decoder);
+      int64_t delta_s = 0;
+      if (!sleb128_decode(&decoder, &delta_s)) {
+        free(entries);
+        return false;
+      }
+      group_r_offset_delta = (size_t)delta_s;
     }
 
     uint32_t sym_idx = 0;
@@ -369,12 +386,17 @@ static bool elfutil_unpack_android_relocs(const struct elf_image *elf, struct an
     int64_t r_addend = 0;
 
     if (group_flags & RELOCATION_GROUPED_BY_INFO_FLAG) {
-      ElfW(Addr) r_info = sleb128_decode(&decoder);
+      int64_t r_info_s = 0;
+      if (!sleb128_decode(&decoder, &r_info_s)) {
+        free(entries);
+        return false;
+      }
+      ElfW(Addr) r_info = (ElfW(Addr))r_info_s;
       sym_idx = ELF_R_SYM(r_info);
       type = ELF_R_TYPE(r_info);
     }
 
-    size_t group_flags_reloc;
+    size_t group_flags_reloc = 0;
     if (elf->rel_android_is_rela_) {
       group_flags_reloc = group_flags & (RELOCATION_GROUP_HAS_ADDEND_FLAG | RELOCATION_GROUPED_BY_ADDEND_FLAG);
 
@@ -382,29 +404,53 @@ static bool elfutil_unpack_android_relocs(const struct elf_image *elf, struct an
         /* INFO: Each relocation has an addend. This is the default situation
                     with lld's current encoder. */
       } else if (group_flags_reloc == (RELOCATION_GROUP_HAS_ADDEND_FLAG | RELOCATION_GROUPED_BY_ADDEND_FLAG)) {
-        r_addend += sleb128_decode(&decoder);
+        int64_t addend_delta = 0;
+        if (!sleb128_decode(&decoder, &addend_delta)) {
+          free(entries);
+          return false;
+        }
+        r_addend += addend_delta;
       } else {
         r_addend = 0;
       }
     } else {
-      if (group_flags & RELOCATION_GROUP_HAS_ADDEND_FLAG)
-        LOGF("REL relocations should not have addends, but found one in group %llu", (unsigned long long)i);
+      if (group_flags & RELOCATION_GROUP_HAS_ADDEND_FLAG) {
+        LOGE("REL relocations should not have addends in group %llu", (unsigned long long)i);
+        free(entries);
+        return false;
+      }
     }
 
     for (size_t j = 0; j < group_size; j++) {
       if (group_flags & RELOCATION_GROUPED_BY_OFFSET_DELTA_FLAG) {
         current_offset += group_r_offset_delta;
       } else {
-        current_offset += sleb128_decode(&decoder);
+        int64_t off_delta = 0;
+        if (!sleb128_decode(&decoder, &off_delta)) {
+          free(entries);
+          return false;
+        }
+        current_offset += (ElfW(Addr))off_delta;
       }
       if ((group_flags & RELOCATION_GROUPED_BY_INFO_FLAG) == 0) {
-        ElfW(Addr) r_info = sleb128_decode(&decoder);
+        int64_t r_info_s = 0;
+        if (!sleb128_decode(&decoder, &r_info_s)) {
+          free(entries);
+          return false;
+        }
+        ElfW(Addr) r_info = (ElfW(Addr))r_info_s;
         sym_idx = ELF_R_SYM(r_info);
         type = ELF_R_TYPE(r_info);
       }
 
-      if (elf->rel_android_is_rela_ && group_flags_reloc == RELOCATION_GROUP_HAS_ADDEND_FLAG)
-        r_addend += sleb128_decode(&decoder);
+      if (elf->rel_android_is_rela_ && group_flags_reloc == RELOCATION_GROUP_HAS_ADDEND_FLAG) {
+        int64_t addend_delta = 0;
+        if (!sleb128_decode(&decoder, &addend_delta)) {
+          free(entries);
+          return false;
+        }
+        r_addend += addend_delta;
+      }
 
       if (elf->rel_android_is_rela_) {
         ElfW(Rela) *rela = (ElfW(Rela) *)entries;

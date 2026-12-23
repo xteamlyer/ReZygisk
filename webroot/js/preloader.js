@@ -35,8 +35,9 @@ if (ConfigState.enableSystemFont) {
 document.addEventListener('click', async (event) => {
   const getLink = event.target.getAttribute('credit-link')
   if (!getLink || typeof getLink !== 'string') return;
+  if (!/^[a-zA-Z0-9._~:/?#[\]@!$&()*+,;=%-]+$/.test(getLink)) return;
 
-  const ptrace64Cmd = await exec(`am start -a android.intent.action.VIEW -d https://${getLink}`).catch(() => ({ errno: 1 }))
+  const ptrace64Cmd = await exec(`am start -a android.intent.action.VIEW -d 'https://${getLink}'`).catch(() => ({ errno: 1 }))
 
   if (!ptrace64Cmd || ptrace64Cmd.errno !== 0) {
     window.open(`https://${getLink}`, "_blank", 'toolbar=0,location=0,menubar=0')
