@@ -153,18 +153,17 @@ void rezygiskd_get_info(struct rezygisk_info *info) {
 
     char module_path[PATH_MAX];
     int pn = snprintf(module_path, sizeof(module_path), "/data/adb/modules/%s/module.prop", module_name);
-    free(module_name);
     if (pn < 0 || (size_t)pn >= sizeof(module_path)) {
-      LOGE("module.prop path too long");
-
-      goto info_cleanup;
+      LOGE("module.prop path too long for %s", module_name);
+      info->modules.modules[i] = module_name;
+      continue;
     }
 
     FILE *module_prop = fopen(module_path, "r");
     if (!module_prop) {
       PLOGE("failed to open module prop file %s", module_path);
-
-      goto info_cleanup;
+      info->modules.modules[i] = module_name;
+      continue;
     }
 
     char line[1024];
@@ -175,33 +174,24 @@ void rezygiskd_get_info(struct rezygisk_info *info) {
       size_t name_len = strcspn(val, "\r\n");
       if (name_len == 0) {
         LOGE("Invalid module name in %s", module_path);
-
-        fclose(module_prop);
-
-        goto info_cleanup;
+        break;
       }
 
       info->modules.modules[i] = strndup(val, name_len);
       if (info->modules.modules[i] == NULL) {
         PLOGE("allocate memory for module name from %s", module_path);
-
-        fclose(module_prop);
-
-        goto info_cleanup;
       }
 
       break;
     }
 
-    if (info->modules.modules[i] == NULL) {
-      LOGE("failed to read module name from %s", module_path);
-
-      fclose(module_prop);
-
-      goto info_cleanup;
-    }
-
     fclose(module_prop);
+
+    if (info->modules.modules[i] == NULL) {
+      info->modules.modules[i] = module_name;
+    } else {
+      free(module_name);
+    }
 
     continue;
 
@@ -372,6 +362,21 @@ bool rezygiskd_remove_module(size_t index) {
 
   uint8_t res = 0;
   safe_read(read_uint8_t(fd, &res), sizeof(res), "remove module result", return false);
+
+  close(fd);
+
+  return res == 1;
+}
+
+bool rezygiskd_is_root_or_manager(uid_t uid) {
+  int fd = rezygiskd_connect(1);
+  if (fd == -1) return false;
+
+  safe_write(write_uint8_t(fd, (uint8_t)IsRootOrManager), sizeof(uint8_t), "IsRootOrManager action", return false);
+  safe_write(write_uint32_t(fd, (uint32_t)uid), sizeof(uint32_t), "uid", return false);
+
+  uint8_t res = 0;
+  safe_read(read_uint8_t(fd, &res), sizeof(res), "is root or manager result", return false);
 
   close(fd);
 

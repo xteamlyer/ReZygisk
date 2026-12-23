@@ -19,4 +19,7 @@ if [ -f "$MODDIR/module.prop.bak" ]; then
   cp "$MODDIR/module.prop.bak" "$MODDIR/module.prop"
 fi
 
+# INFO: Remove persistent runtime state/sockets while disabled so stale traces do not remain.
+rm -rf /data/adb/rezygisk
+
 exit 0

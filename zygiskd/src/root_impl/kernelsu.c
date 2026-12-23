@@ -1,5 +1,6 @@
 #include <string.h>
 #include <errno.h>
+#include <time.h>
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -70,6 +71,8 @@ static int ksu_fd = -1;
 
 static bool supports_manager_uid_retrieval = false;
 static bool ksu_uses_new_ksuctl = false;
+static uid_t cached_legacy_manager_uid = 0;
+static time_t cached_legacy_manager_ts = 0;
 
 void ksu_get_existence(struct root_impl_state *state, bool configure_umount) {
   char platform[PROP_VALUE_MAX] = { 0 };
@@ -242,14 +245,20 @@ bool ksu_uid_is_manager(uid_t uid) {
       }
     }
 
-    uid_t manager_uid = uid_from_pkg(ksu_manager_pkgs[variant]);
-    if (!manager_uid) {
+    struct timespec now = { 0 };
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    if (cached_legacy_manager_uid == 0 || (now.tv_sec - cached_legacy_manager_ts) >= 60) {
+      cached_legacy_manager_uid = uid_from_pkg(ksu_manager_pkgs[variant]);
+      cached_legacy_manager_ts = now.tv_sec;
+    }
+
+    if (!cached_legacy_manager_uid) {
       LOGE("Failed to retrieve uid for %s", ksu_manager_pkgs[variant]);
 
       return false;
     }
 
-    return APP_ID(uid) == manager_uid;
+    return APP_ID(uid) == cached_legacy_manager_uid;
   }
 
   if (ksu_fd == -1) return false;
@@ -273,4 +282,6 @@ void ksu_cleanup(void) {
     close(ksu_fd);
     ksu_fd = -1;
   }
+  cached_legacy_manager_uid = 0;
+  cached_legacy_manager_ts = 0;
 }

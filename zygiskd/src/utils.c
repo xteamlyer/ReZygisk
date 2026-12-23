@@ -621,6 +621,31 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state) {
   if (mns_state == Clean && clean_namespace_fd != -1) return clean_namespace_fd;
   if (mns_state == Mounted && mounted_namespace_fd != -1) return mounted_namespace_fd;
 
+  if (mns_state == Mounted) {
+    char ns_path[PATH_MAX];
+    snprintf(ns_path, sizeof(ns_path), "/proc/%d/ns/mnt", pid);
+
+    int ns_fd = open(ns_path, O_RDONLY | O_CLOEXEC);
+    if (ns_fd == -1) {
+      LOGE("open %s: %s", ns_path, strerror(errno));
+      return -1;
+    }
+
+    if (ns_fd == 0) {
+      int moved = fcntl(ns_fd, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+      if (moved == -1) {
+        LOGE("fcntl F_DUPFD_CLOEXEC: %s", strerror(errno));
+        close(ns_fd);
+        return -1;
+      }
+      close(ns_fd);
+      ns_fd = moved;
+    }
+
+    mounted_namespace_fd = ns_fd;
+    return ns_fd;
+  }
+
   int sockets[2];
   if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) == -1) {
     LOGE("socketpair: %s", strerror(errno));

@@ -14,7 +14,8 @@ enum rezygiskd_actions {
   GetModuleDir,
   ZygoteRestart,
   UpdateMountNamespace,
-  RemoveModule
+  RemoveModule,
+  IsRootOrManager
 };
 
 struct zygisk_modules {
@@ -66,5 +67,7 @@ void rezygiskd_zygote_restart(void);
 bool rezygiskd_update_mns(enum mount_namespace_state nms_state, char *buf, size_t buf_size);
 
 bool rezygiskd_remove_module(size_t index);
+
+bool rezygiskd_is_root_or_manager(uid_t uid);
 
 #endif /* DAEMON_H */

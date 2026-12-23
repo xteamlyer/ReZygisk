@@ -34,16 +34,14 @@ int main(int argc, char **argv) {
     }
 
     /* INFO: We need to be fast enough to not miss Tango's injection point,
-               so we just delay for Tango Zygote. */
+               so Tango delays ZygoteRestart until after injection (before detach). */
     if (do_restart && !is_tango) rezygiskd_zygote_restart();
 
-    if (!trace_zygote((int)pid, is_tango)) {
+    if (!trace_zygote((int)pid, is_tango, do_restart)) {
       kill((pid_t)pid, SIGKILL);
 
       return 1;
     }
-
-    if (do_restart && is_tango) rezygiskd_zygote_restart();
 
     return 0;
   } else if (argc >= 2 && strcmp(argv[1], "ctl") == 0) {

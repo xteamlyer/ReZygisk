@@ -40,9 +40,9 @@ bool uid_should_umount(uid_t uid) {
 }
 
 uid_t uid_from_pkg(const char *restrict pkg) {
-  DIR *dir = opendir("/data/user");
+  DIR *dir = opendir("/data/user_de");
   if (!dir) {
-    LOGE("Failed to opendir /data/user: %s", strerror(errno));
+    LOGE("Failed to opendir /data/user_de: %s", strerror(errno));
     return 0;
   }
 

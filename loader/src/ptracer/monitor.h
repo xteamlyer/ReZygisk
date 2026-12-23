@@ -5,7 +5,7 @@
 
 void init_monitor(void);
 
-bool trace_zygote(int pid, bool is_tango);
+bool trace_zygote(int pid, bool is_tango, bool do_restart);
 
 enum rezygiskd_command {
   START = 1,

@@ -10,6 +10,7 @@
 
 #include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <elf.h>
@@ -37,7 +38,17 @@ static uintptr_t page_end(uintptr_t addr, size_t page_size) {
   return ALIGN_DOWN(addr + page_size - 1, page_size);
 }
 
+static const uint8_t *g_elf_map = NULL;
+static size_t g_elf_map_size = 0;
+
 static inline bool read_exact_at(int fd, void *buf, size_t len, off_t off) {
+  if (g_elf_map) {
+    if (off < 0 || (size_t)off > g_elf_map_size || len > g_elf_map_size - (size_t)off) {
+      return false;
+    }
+    memcpy(buf, g_elf_map + (size_t)off, len);
+    return true;
+  }
   return read_loop_offset(fd, buf, len, off) == (ssize_t)len;
 }
 
@@ -792,6 +803,18 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
     return false;
   }
 
+  struct stat elf_st;
+  void *mapped_elf = MAP_FAILED;
+  size_t mapped_elf_size = 0;
+  if (fstat(fd, &elf_st) == 0 && elf_st.st_size > 0) {
+    mapped_elf_size = (size_t)elf_st.st_size;
+    mapped_elf = mmap(NULL, mapped_elf_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (mapped_elf != MAP_FAILED) {
+      g_elf_map = (const uint8_t *)mapped_elf;
+      g_elf_map_size = mapped_elf_size;
+    }
+  }
+
   /* INFO: Parse ELF headers and compute mapping size */
   ElfW(Ehdr) eh;
   ElfW(Phdr) *phdr = NULL;
@@ -800,6 +823,11 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
 
   if (!compute_load_layout(fd, page_size, &eh, &phdr, &min_vaddr, &map_size)) {
     LOGE("Failed to parse ELF phdrs for %s", lib_path);
+    if (mapped_elf != MAP_FAILED) {
+      munmap(mapped_elf, mapped_elf_size);
+      g_elf_map = NULL;
+      g_elf_map_size = 0;
+    }
     close(fd);
 
     return false;
@@ -815,6 +843,11 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
     LOGE("Failed to find syscall gadget");
 
     free(phdr);
+    if (mapped_elf != MAP_FAILED) {
+      munmap(mapped_elf, mapped_elf_size);
+      g_elf_map = NULL;
+      g_elf_map_size = 0;
+    }
     close(fd);
 
     return false;
@@ -831,6 +864,11 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
     LOGE("Failed to write remote path string to stack");
 
     free(phdr);
+    if (mapped_elf != MAP_FAILED) {
+      munmap(mapped_elf, mapped_elf_size);
+      g_elf_map = NULL;
+      g_elf_map_size = 0;
+    }
     close(fd);
 
     return false;
@@ -1055,6 +1093,11 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
   free((void *)needed_paths);
   elf_dyn_info_destroy(&dinfo);
   free(phdr);
+  if (mapped_elf != MAP_FAILED) {
+    munmap(mapped_elf, mapped_elf_size);
+    g_elf_map = NULL;
+    g_elf_map_size = 0;
+  }
   close(fd);
 
   *out_base = remote_base;
@@ -1078,6 +1121,11 @@ fail:
   free((void *)needed_paths);
   if (dinfo_loaded) elf_dyn_info_destroy(&dinfo);
   free(phdr);
+  if (mapped_elf != MAP_FAILED) {
+    munmap(mapped_elf, mapped_elf_size);
+    g_elf_map = NULL;
+    g_elf_map_size = 0;
+  }
   close(fd);
 
   return false;

@@ -381,6 +381,7 @@ DCL_HOOK_FUNC(char *, strdup, const char *str) {
 
     initialize_jni_hook();
     if (can_hook_jni) unhook_strdup();
+    registers_clear();
   }
 
   return old_strdup(str);
@@ -882,6 +883,7 @@ static jlong nativePreFork_hook(JNIEnv *env, jclass clazz) {
       }
       if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
     }
+    registers_clear();
   }
 
   return ((nativePreFork_fn)nativePreFork_orig)(env, clazz);
@@ -910,6 +912,8 @@ static void hook_zygote_prefork(JNIEnv *env) {
   }
 
   nativePreFork_orig = method.fnPtr;
+  /* INFO: Scrub boot-time JNI init objects once before the first fork. */
+  zygote_heap_dirty = true;
 }
 
 static void initialize_jni_hook(void) {
@@ -1691,8 +1695,13 @@ static void rz_nativeForkAndSpecialize_pre(struct zygisk_context *ctx) {
 
   rz_fork_pre(ctx);
   if (!is_zygote_child(ctx)) {
-    if (ctx->args.app && ctx->args.app->uid && *ctx->args.app->uid >= 10000) {
-      zygote_heap_dirty = true;
+    /* INFO: Only schedule a pre-fork GC when a root-granted or manager app was launched,
+               avoiding a synchronous System.gc() on normal app launches. */
+    if (!zygote_heap_dirty && ctx->args.app && ctx->args.app->uid && *ctx->args.app->uid >= 10000) {
+      uid_t app_uid = (uid_t)*ctx->args.app->uid;
+      if ((app_uid % 100000u) >= 10000u && rezygiskd_is_root_or_manager(app_uid)) {
+        zygote_heap_dirty = true;
+      }
     }
     return;
   }
@@ -1884,6 +1893,7 @@ static void hook_unloader(void) {
   }
 
   LOGD("ReZygisk unloader hooked successfully");
+  registers_clear();
 }
 
 static void unhook_functions(void) {

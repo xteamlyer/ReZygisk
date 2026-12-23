@@ -610,10 +610,6 @@ int zygiskd_start(char *restrict argv[]) {
           break;
         }
 
-        if ((enum MountNamespaceState)mns_state == Clean && save_mns_fd(pid, Mounted) == -1) {
-          LOGW("Failed to cache mounted namespace fd for pid %d", pid);
-        }
-
         int ns_fd = save_mns_fd(pid, (enum MountNamespaceState)mns_state);
         if (ns_fd == -1) {
           LOGE("Failed to save mount namespace fd for pid %d: %s", pid, strerror(errno));
@@ -662,6 +658,21 @@ int zygiskd_start(char *restrict argv[]) {
 
         ret = write_uint8_t(client_fd, 1);
         ASSURE_SIZE_WRITE("RemoveModule", "response", ret, sizeof(uint8_t), break);
+
+        break;
+      }
+      case IsRootOrManager: {
+        uint32_t uid = 0;
+        ssize_t ret = read_uint32_t(client_fd, &uid);
+        ASSURE_SIZE_READ("IsRootOrManager", "uid", ret, sizeof(uid), break);
+
+        uint8_t sensitive = 0;
+        if (APP_ID(uid) >= 10000u && (uid_is_manager(uid) || uid_granted_root(uid))) {
+          sensitive = 1;
+        }
+
+        ret = write_uint8_t(client_fd, sensitive);
+        ASSURE_SIZE_WRITE("IsRootOrManager", "sensitive", ret, sizeof(sensitive), break);
 
         break;
       }

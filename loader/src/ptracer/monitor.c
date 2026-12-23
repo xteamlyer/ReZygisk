@@ -665,6 +665,27 @@ static void clear_tracked_pid(pid_t pid) {
   }
 }
 
+static void release_tracked_pids(bool force_detach) {
+  for (size_t i = 0; i < sigchld_process_count; i++) {
+    pid_t p = sigchld_process[i];
+    if (p <= 0) continue;
+
+    if (ptrace(PTRACE_INTERRUPT, p, 0, 0) == -1 && errno == ESRCH) {
+      sigchld_process[i] = 0;
+      continue;
+    }
+
+    if (force_detach) {
+      int st = 0;
+      pid_t w = TEMP_FAILURE_RETRY(waitpid(p, &st, __WALL | WNOHANG));
+      int sig = (w == p && WIFSTOPPED(st) && WPTEVENT(st) == 0) ? WSTOPSIG(st) : 0;
+      if (sig == SIGSTOP || sig == SIGTSTP || sig == SIGTTIN || sig == SIGTTOU) sig = 0;
+      ptrace(PTRACE_DETACH, p, 0, sig);
+      sigchld_process[i] = 0;
+    }
+  }
+}
+
 static void sigchld_listener_callback(void) {
   while (1) {
     ssize_t s = read(sigchld_signal_fd, &sigchld_fdsi, sizeof(sigchld_fdsi));
@@ -714,11 +735,13 @@ static void sigchld_listener_callback(void) {
 
           if (tracing_state == EXITING) {
             LOGI("Detached init for exit");
+            release_tracked_pids(true);
             update_status(NULL);
             monitor_events_stop();
           } else {
             tracing_state = STOPPED;
             LOGI("Stopped tracing init");
+            release_tracked_pids(false);
             update_status(NULL);
           }
 
@@ -758,6 +781,13 @@ static void sigchld_listener_callback(void) {
 
       if (state == 0) {
         if (!WIFSTOPPED(sigchld_status)) continue;
+
+        if (tracing_state != TRACING) {
+          int sig = (WPTEVENT(sigchld_status) == 0) ? WSTOPSIG(sigchld_status) : 0;
+          int stop_sig = (sig == SIGSTOP || sig == SIGTSTP || sig == SIGTTIN || sig == SIGTTOU) ? 0 : sig;
+          ptrace(PTRACE_DETACH, pid, 0, stop_sig);
+          continue;
+        }
 
         LOGV("New process %d attached", pid);
 
@@ -893,7 +923,12 @@ static void sigchld_listener_callback(void) {
           /* INFO: Forward non-exec stops without dropping pre-exec tracking */
           int sig = (WPTEVENT(sigchld_status) == 0) ? WSTOPSIG(sigchld_status) : 0;
           int stop_sig = (sig == SIGSTOP || sig == SIGTSTP || sig == SIGTTIN || sig == SIGTTOU) ? 0 : sig;
-          ptrace(PTRACE_CONT, pid, 0, stop_sig);
+          if (tracing_state != TRACING) {
+            clear_tracked_pid(pid);
+            ptrace(PTRACE_DETACH, pid, 0, stop_sig);
+          } else {
+            ptrace(PTRACE_CONT, pid, 0, stop_sig);
+          }
         } else {
           /* INFO: Process exited or was signaled before exec */
           clear_tracked_pid(pid);
@@ -904,6 +939,8 @@ static void sigchld_listener_callback(void) {
 }
 
 static void sigchld_listener_stop(void) {
+  release_tracked_pids(true);
+
   if (sigchld_signal_fd >= 0) close(sigchld_signal_fd);
   sigchld_signal_fd = -1;
 
@@ -1169,10 +1206,11 @@ static bool prepare_environment(void) {
   __system_property_get("ro.product.cpu.abilist32", abi32_prop);
   char sys_abi_prop[PROP_VALUE_MAX] = { 0 };
   __system_property_get("ro.system.product.cpu.abilist", sys_abi_prop);
+  char sys_abi_wrapped[PROP_VALUE_MAX + 3];
+  snprintf(sys_abi_wrapped, sizeof(sys_abi_wrapped), ",%s,", sys_abi_prop);
   bool has_32_abi = abi32_prop[0] != '\0' ||
                     strstr(sys_abi_prop, "armeabi") != NULL ||
-                    strstr(sys_abi_prop, "x86,") != NULL ||
-                    strcmp(sys_abi_prop, "x86") == 0;
+                    strstr(sys_abi_wrapped, ",x86,") != NULL;
   bool has_active_tango = has_32 && has_32_abi && (access("/system_ext/bin/tango_translator", X_OK) == 0);
 
   if (zygote_prop[0] != '\0') {

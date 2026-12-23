@@ -13,7 +13,9 @@
 
 #define LOG_TAG "zygisk-injector" LP_SELECT("32", "64")
 
+#include "daemon.h"
 #include "misc.h"
+#include "monitor.h"
 #include "utils.h"
 
 #include "remote_csoloader.h"
@@ -56,6 +58,17 @@ bool inject_on_main(int pid, const char *lib_path, uintptr_t libc_init_target, u
   /* INFO: Restore valid __libc_init pointer to RELRO GOT slot via PTRACE_POKEDATA fallback */
   if (!ptrace_poke_uintptr(pid, libc_init_got_slot, libc_init_target)) {
     LOGE("Failed to restore __libc_init GOT slot");
+
+    return false;
+  }
+
+  #if defined(__arm__)
+    bool hit_break = (((uintptr_t)regs.REG_IP & ~(uintptr_t)1) == (break_addr & ~(uintptr_t)1));
+  #else
+    bool hit_break = ((uintptr_t)regs.REG_IP == break_addr);
+  #endif
+  if (!hit_break) {
+    LOGE("Unexpected SIGSEGV IP %p (expected break_addr %p)", (void *)regs.REG_IP, (void *)break_addr);
 
     return false;
   }
@@ -160,11 +173,12 @@ bool inject_on_main(int pid, const char *lib_path, uintptr_t libc_init_target, u
 #define CONT_OR_DIE                           \
   if (ptrace(PTRACE_CONT, pid, 0, 0) == -1) { \
     PLOGE("cont");                            \
+    ptrace(PTRACE_DETACH, pid, 0, SIGCONT);   \
                                               \
     return false;                             \
   }
 
-bool trace_zygote(int pid, bool tango_flag) {
+bool trace_zygote(int pid, bool tango_flag, bool do_restart) {
   LOGI("start tracing %d (tracer %d)", pid, getpid());
 
   /* INFO: Set value 0 to make compiler happy. */
@@ -234,13 +248,20 @@ bool trace_zygote(int pid, bool tango_flag) {
   char *lib_path = "/data/adb/modules/rezygisk/lib" LP_SELECT("", "64") "/libzygisk.so";
   if (!inject_on_main(pid, lib_path, libc_init_resolved, libc_init_got_slot, tango_flag)) {
     LOGE("failed to inject");
+    ptrace(PTRACE_DETACH, pid, 0, SIGCONT);
 
     return false;
+  }
+
+  /* INFO: Reset daemon companion/mns state before resuming Tango Zygote so it cannot race. */
+  if (do_restart && tango_flag) {
+    rezygiskd_zygote_restart();
   }
 
   LOGD("inject done, continue process");
   if (kill(pid, SIGCONT)) {
     PLOGE("kill");
+    ptrace(PTRACE_DETACH, pid, 0, SIGCONT);
 
     return false;
   }
@@ -260,6 +281,7 @@ bool trace_zygote(int pid, bool tango_flag) {
         int fwd = (sig == SIGSTOP || sig == SIGTSTP || sig == SIGTTIN || sig == SIGTTOU) ? 0 : sig;
         if (ptrace(PTRACE_CONT, pid, 0, fwd) == -1) {
           PLOGE("cont forward signal");
+          ptrace(PTRACE_DETACH, pid, 0, SIGCONT);
           return false;
         }
         WAIT_OR_DIE

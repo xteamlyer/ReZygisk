@@ -529,42 +529,38 @@ bool find_jump_slot_got_offset(const char *elf_path, const char *symbol, uintptr
     return false;
   }
 
-  ElfW(Ehdr) eh;
-  if (read_loop_offset(fd, &eh, sizeof(eh), 0) != (ssize_t)sizeof(eh)) {
-    LOGE("Failed to read ELF header");
-
-    close(fd);
+  size_t file_size = (size_t)st.st_size;
+  void *mapped = mmap(NULL, file_size, PROT_READ, MAP_PRIVATE, fd, 0);
+  close(fd);
+  if (mapped == MAP_FAILED) {
+    PLOGE("mmap ELF %s", elf_path);
 
     return false;
   }
+
+  const uint8_t *base = (const uint8_t *)mapped;
+  ElfW(Ehdr) eh;
+  memcpy(&eh, base, sizeof(eh));
 
   if (memcmp(eh.e_ident, ELFMAG, SELFMAG) != 0 || eh.e_ident[EI_CLASS] != EXPECTED_ELFCLASS ||
       eh.e_phnum == 0 || eh.e_phentsize != sizeof(ElfW(Phdr))) {
     LOGE("Invalid ELF header in %s", elf_path);
 
-    close(fd);
+    munmap(mapped, file_size);
 
     return false;
   }
 
-  ElfW(Phdr) *phdr = calloc(eh.e_phnum, sizeof(ElfW(Phdr)));
-  if (!phdr) {
-    LOGE("Failed to allocate memory for program headers");
+  size_t phdr_bytes = (size_t)eh.e_phnum * sizeof(ElfW(Phdr));
+  if ((size_t)eh.e_phoff > file_size || phdr_bytes > file_size - (size_t)eh.e_phoff) {
+    LOGE("Invalid program header bounds in %s", elf_path);
 
-    close(fd);
-
-    return false;
-  }
-
-  if (read_loop_offset(fd, phdr, sizeof(ElfW(Phdr)) * eh.e_phnum, eh.e_phoff) != (ssize_t)(sizeof(ElfW(Phdr)) * eh.e_phnum)) {
-    LOGE("Failed to read program headers");
-
-    free(phdr);
-
-    close(fd);
+    munmap(mapped, file_size);
 
     return false;
   }
+
+  const ElfW(Phdr) *phdr = (const ElfW(Phdr) *)(base + (size_t)eh.e_phoff);
 
   ElfW(Addr) min_vaddr = (ElfW(Addr))-1;
   ElfW(Addr) dyn_vaddr = 0;
@@ -580,57 +576,34 @@ bool find_jump_slot_got_offset(const char *elf_path, const char *symbol, uintptr
   if (!dyn_vaddr || !dyn_size || min_vaddr == (ElfW(Addr))-1) {
     LOGE("Failed to find dynamic section or PT_LOAD segments in %s", elf_path);
 
-    free(phdr);
-
-    close(fd);
+    munmap(mapped, file_size);
 
     return false;
   }
 
   off_t dyn_off = 0;
-  if (!elf_vaddr_to_off(phdr, eh.e_phnum, dyn_vaddr, &dyn_off)) {
+  if (!elf_vaddr_to_off(phdr, eh.e_phnum, dyn_vaddr, &dyn_off) ||
+      dyn_off < 0 || (size_t)dyn_off > file_size || dyn_size > file_size - (size_t)dyn_off) {
     LOGE("Failed to convert dynamic section virtual address to file offset in %s", elf_path);
 
-    free(phdr);
-
-    close(fd);
+    munmap(mapped, file_size);
 
     return false;
   }
 
   size_t dyn_count = dyn_size / sizeof(ElfW(Dyn));
-  ElfW(Dyn) *dyn = calloc(dyn_count, sizeof(ElfW(Dyn)));
-  if (!dyn) {
-    LOGE("Failed to allocate memory for dynamic section in %s", elf_path);
-
-    free(phdr);
-
-    close(fd);
-
-    return false;
-  }
-
-  if (read_loop_offset(fd, dyn, dyn_count * sizeof(ElfW(Dyn)), dyn_off) != (ssize_t)(dyn_count * sizeof(ElfW(Dyn)))) {
-    LOGE("Failed to read dynamic section in %s", elf_path);
-
-    free(dyn);
-    free(phdr);
-
-    close(fd);
-
-    return false;
-  }
-
   ElfW(Addr) jmprel = 0, symtab = 0, strtab = 0;
   ElfW(Word) pltrelsz = 0, pltrel = 0;
   for (size_t i = 0; i < dyn_count; i++) {
-    if (dyn[i].d_tag == DT_NULL) break;
-    switch (dyn[i].d_tag) {
-      case DT_JMPREL: jmprel = dyn[i].d_un.d_ptr; break;
-      case DT_PLTRELSZ: pltrelsz = dyn[i].d_un.d_val; break;
-      case DT_PLTREL: pltrel = dyn[i].d_un.d_val; break;
-      case DT_SYMTAB: symtab = dyn[i].d_un.d_ptr; break;
-      case DT_STRTAB: strtab = dyn[i].d_un.d_ptr; break;
+    ElfW(Dyn) d;
+    memcpy(&d, base + (size_t)dyn_off + i * sizeof(d), sizeof(d));
+    if (d.d_tag == DT_NULL) break;
+    switch (d.d_tag) {
+      case DT_JMPREL: jmprel = d.d_un.d_ptr; break;
+      case DT_PLTRELSZ: pltrelsz = d.d_un.d_val; break;
+      case DT_PLTREL: pltrel = d.d_un.d_val; break;
+      case DT_SYMTAB: symtab = d.d_un.d_ptr; break;
+      case DT_STRTAB: strtab = d.d_un.d_ptr; break;
       default: break;
     }
   }
@@ -638,10 +611,7 @@ bool find_jump_slot_got_offset(const char *elf_path, const char *symbol, uintptr
   if (!jmprel || !pltrelsz || !symtab || !strtab || !(pltrel == DT_REL || pltrel == DT_RELA)) {
     LOGE("Failed to find necessary dynamic entries in %s", elf_path);
 
-    free(dyn);
-    free(phdr);
-
-    close(fd);
+    munmap(mapped, file_size);
 
     return false;
   }
@@ -649,13 +619,13 @@ bool find_jump_slot_got_offset(const char *elf_path, const char *symbol, uintptr
   off_t rel_off = 0, sym_off = 0, str_off = 0;
   if (!elf_vaddr_to_off(phdr, eh.e_phnum, jmprel, &rel_off) ||
       !elf_vaddr_to_off(phdr, eh.e_phnum, symtab, &sym_off) ||
-      !elf_vaddr_to_off(phdr, eh.e_phnum, strtab, &str_off)) {
+      !elf_vaddr_to_off(phdr, eh.e_phnum, strtab, &str_off) ||
+      rel_off < 0 || sym_off < 0 || str_off < 0 ||
+      (size_t)rel_off > file_size || pltrelsz > file_size - (size_t)rel_off ||
+      (size_t)sym_off > file_size || (size_t)str_off > file_size) {
     LOGE("Failed to convert virtual addresses to file offsets in %s", elf_path);
 
-    free(dyn);
-    free(phdr);
-
-    close(fd);
+    munmap(mapped, file_size);
 
     return false;
   }
@@ -663,6 +633,7 @@ bool find_jump_slot_got_offset(const char *elf_path, const char *symbol, uintptr
   bool found = false;
   size_t entsz = (pltrel == DT_REL) ? sizeof(ElfW(Rel)) : sizeof(ElfW(Rela));
   size_t count = pltrelsz / entsz;
+  size_t sym_len = strlen(symbol);
   for (size_t i = 0; i < count; i++) {
     ElfW(Addr) r_offset = 0;
     ElfW(Word) r_info_type = 0;
@@ -670,23 +641,13 @@ bool find_jump_slot_got_offset(const char *elf_path, const char *symbol, uintptr
 
     if (pltrel == DT_REL) {
       ElfW(Rel) rel;
-      if (read_loop_offset(fd, &rel, sizeof(rel), rel_off + (off_t)(i * sizeof(rel))) != (ssize_t)sizeof(rel)) {
-        LOGE("Failed to read relocation entry at index %zu in %s", i, elf_path);
-
-        break;
-      }
-
+      memcpy(&rel, base + (size_t)rel_off + i * sizeof(rel), sizeof(rel));
       r_offset = rel.r_offset;
       r_info_type = ELFW_R_TYPE(rel.r_info);
       sym_index = ELFW_R_SYM(rel.r_info);
     } else {
       ElfW(Rela) rela;
-      if (read_loop_offset(fd, &rela, sizeof(rela), rel_off + (off_t)(i * sizeof(rela))) != (ssize_t)sizeof(rela)) {
-        LOGE("Failed to read relocation entry at index %zu in %s", i, elf_path);
-
-        break;
-      }
-
+      memcpy(&rela, base + (size_t)rel_off + i * sizeof(rela), sizeof(rela));
       r_offset = rela.r_offset;
       r_info_type = ELFW_R_TYPE(rela.r_info);
       sym_index = ELFW_R_SYM(rela.r_info);
@@ -694,23 +655,22 @@ bool find_jump_slot_got_offset(const char *elf_path, const char *symbol, uintptr
 
     if (r_info_type != TARGET_JUMP_SLOT) continue;
 
-    ElfW(Sym) sym;
-    if (read_loop_offset(fd, &sym, sizeof(sym), sym_off + (off_t)(sym_index * sizeof(sym))) != (ssize_t)sizeof(sym)) {
-      LOGE("Failed to read symbol at index %zu in %s", (size_t)sym_index, elf_path);
-
+    size_t sym_pos = (size_t)sym_off + (size_t)sym_index * sizeof(ElfW(Sym));
+    if (sym_pos < (size_t)sym_off || sym_pos > file_size || sizeof(ElfW(Sym)) > file_size - sym_pos) {
+      LOGE("Symbol index %zu out of bounds in %s", (size_t)sym_index, elf_path);
       break;
     }
 
+    ElfW(Sym) sym;
+    memcpy(&sym, base + sym_pos, sizeof(sym));
     if (sym.st_name == 0) continue;
 
-    char name[128] = { 0 };
-    if (read_loop_offset(fd, name, sizeof(name) - 1, str_off + (off_t)sym.st_name) <= 0) {
-      LOGE("Failed to read symbol name at index %zu in %s", (size_t)sym_index, elf_path);
+    size_t name_pos = (size_t)str_off + (size_t)sym.st_name;
+    if (name_pos < (size_t)str_off || name_pos >= file_size) continue;
 
-      break;
-    }
-
-    if (strcmp(name, symbol) != 0) continue;
+    size_t max_name = file_size - name_pos;
+    if (sym_len + 1 > max_name) continue;
+    if (memcmp(base + name_pos, symbol, sym_len + 1) != 0) continue;
 
     *out_bias = (uintptr_t)min_vaddr;
     *out_got_off = (uintptr_t)r_offset;
@@ -720,10 +680,7 @@ bool find_jump_slot_got_offset(const char *elf_path, const char *symbol, uintptr
     break;
   }
 
-  free(dyn);
-  free(phdr);
-
-  close(fd);
+  munmap(mapped, file_size);
 
   return found;
 }
