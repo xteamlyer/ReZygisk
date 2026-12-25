@@ -17,15 +17,19 @@ void sleb128_decoder_init(sleb128_decoder *decoder, const uint8_t *buffer, size_
   decoder->end = buffer + count;
 }
 
-int64_t sleb128_decode(sleb128_decoder *decoder) {
+bool sleb128_decode(sleb128_decoder *decoder, int64_t *out) {
+  if (!decoder || !out) return false;
+
   uint64_t value = 0;
   size_t shift = 0;
   uint8_t byte = 0;
   const size_t size = sizeof(int64_t) * CHAR_BIT;
 
   do {
-    if (decoder->current >= decoder->end || shift >= size)
-      LOGF("Failed to decode SLEB128: buffer overrun or overflow");
+    if (decoder->current >= decoder->end || shift >= size) {
+      LOGE("Failed to decode SLEB128: buffer overrun or overflow");
+      return false;
+    }
 
     byte = *decoder->current++;
     value |= ((uint64_t)(byte & 0x7F)) << shift;
@@ -36,5 +40,6 @@ int64_t sleb128_decode(sleb128_decoder *decoder) {
     value |= (~(uint64_t)0) << shift;
   }
 
-  return (int64_t)value;
+  *out = (int64_t)value;
+  return true;
 }

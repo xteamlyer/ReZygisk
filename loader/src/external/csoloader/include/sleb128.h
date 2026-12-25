@@ -7,6 +7,10 @@
 #ifndef SLEB128_H
 #define SLEB128_H
 
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
 typedef struct {
   const uint8_t *current;
   const uint8_t *end;
@@ -14,6 +18,6 @@ typedef struct {
 
 void sleb128_decoder_init(sleb128_decoder *decoder, const uint8_t *buffer, size_t count);
 
-int64_t sleb128_decode(sleb128_decoder *decoder);
+bool sleb128_decode(sleb128_decoder *decoder, int64_t *out);
 
 #endif /* SLEB128_H */

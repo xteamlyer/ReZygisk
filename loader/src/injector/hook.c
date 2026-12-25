@@ -1776,11 +1776,13 @@ static void rz_init(struct zygisk_context *ctx, JNIEnv *env, void *args) {
 }
 
 static void rz_cleanup(struct zygisk_context *ctx) {
+  int saved_pid = ctx->pid;
   g_ctx = NULL;
 
   if (!is_zygote_child(ctx)) {
     pthread_mutex_destroy(&ctx->hook_info_lock);
     memset(ctx, 0, sizeof(*ctx));
+    ctx->pid = saved_pid;
     __asm__ volatile("" : : "r"(ctx) : "memory");
     registers_clear();
     return;
@@ -1837,6 +1839,7 @@ static void rz_cleanup(struct zygisk_context *ctx) {
   atomic_store_explicit(&enable_unloader, true, memory_order_release);
   pthread_mutex_destroy(&ctx->hook_info_lock);
   memset(ctx, 0, sizeof(*ctx));
+  ctx->pid = saved_pid;
   __asm__ volatile("" : : "r"(ctx) : "memory");
   registers_clear();
 }

@@ -289,9 +289,7 @@ static void _linker_internal_init() {
   /* INFO: If sysconf returns -1, will cause an integer underflow as the variable is to size_t.
              To fix that, we first assign to a long variable, and only after checked, to size_t. */
   long new_system_page_size = sysconf(_SC_PAGESIZE);
-  if (new_system_page_size <= 0) LOGF("Failed to get system page size");
-
-  system_page_size = (size_t)new_system_page_size;
+  system_page_size = (new_system_page_size > 0) ? (size_t)new_system_page_size : 4096u;
 
   LOGD("System page size: %zu bytes", system_page_size);
 }
@@ -746,9 +744,34 @@ void *linker_load_library_manually(const char *lib_path, struct loaded_dep *out)
 
 struct linker_symbol_info {
   void *addr;
+  ElfW(Addr) st_value;
   struct csoloader_elf *img;
   struct tls_indices_data *tls_indices;
 };
+
+static struct linker_symbol_info _linker_find_tls_symbol_in_linker_scope(struct linker *linker, struct csoloader_elf *requester, const char *sym_name) {
+  ElfW(Addr) off = 0;
+  if (requester && csoloader_elf_find_symbol_offset(requester, sym_name, false, &off, NULL)) {
+    if (requester == linker->img) {
+      return (struct linker_symbol_info) { .addr = NULL, .st_value = off, .img = linker->img, .tls_indices = &linker->tls_indices };
+    }
+    for (int i = 0; i < linker->dep_count; i++) {
+      if (linker->dependencies[i].img != requester) continue;
+      return (struct linker_symbol_info) { .addr = NULL, .st_value = off, .img = requester, .tls_indices = &linker->dependencies[i].tls_indices };
+    }
+  }
+  if (linker->img != requester && csoloader_elf_find_symbol_offset(linker->img, sym_name, true, &off, NULL)) {
+    return (struct linker_symbol_info) { .addr = NULL, .st_value = off, .img = linker->img, .tls_indices = &linker->tls_indices };
+  }
+  for (int i = 0; i < linker->dep_count; i++) {
+    struct loaded_dep *candidate = &linker->dependencies[i];
+    if (!candidate->img || candidate->img == requester) continue;
+    if (csoloader_elf_find_symbol_offset(candidate->img, sym_name, true, &off, NULL)) {
+      return (struct linker_symbol_info) { .addr = NULL, .st_value = off, .img = candidate->img, .tls_indices = &candidate->tls_indices };
+    }
+  }
+  return (struct linker_symbol_info) { .addr = NULL, .st_value = 0, .img = NULL, .tls_indices = NULL };
+}
 
 static struct linker_symbol_info _linker_find_symbol_in_linker_scope(struct linker *linker, struct csoloader_elf *requester, const char *sym_name) {
   if (requester) {
@@ -1427,7 +1450,7 @@ static bool _linker_process_unified_relocation(struct linker *linker, struct loa
         }
         
         const char *sym_name = dynstr + sym_ent->st_name;
-        struct linker_symbol_info sym = _linker_find_symbol_in_linker_scope(linker, dep->img, sym_name);
+        struct linker_symbol_info sym = _linker_find_tls_symbol_in_linker_scope(linker, dep->img, sym_name);
         
         if (!sym.img && bind != STB_WEAK) {
           LOGE("TLS symbol '%s' not found in %s", sym_name, dep->img->elf);
@@ -1447,7 +1470,18 @@ static bool _linker_process_unified_relocation(struct linker *linker, struct loa
     }
     case R_GENERIC_TLS_DTPREL: {
       ElfW(Sym) *sym_ent = &dynsym[r->sym_idx];
-      ElfW(Addr) offset = sym_ent->st_value + r->r_addend;
+      ElfW(Addr) addend = is_rela ? r->r_addend : *(ElfW(Addr) *)target_addr;
+      ElfW(Addr) sym_val = sym_ent->st_value;
+      if (r->sym_idx != 0 && sym_ent->st_shndx == SHN_UNDEF) {
+        const char *sym_name = dynstr + sym_ent->st_name;
+        struct linker_symbol_info sym = _linker_find_tls_symbol_in_linker_scope(linker, dep->img, sym_name);
+        if (!sym.img && ELF_ST_BIND(sym_ent->st_info) != STB_WEAK) {
+          LOGE("TLS symbol '%s' not found for DTPREL in %s", sym_name, dep->img->elf);
+          return false;
+        }
+        sym_val = sym.img ? sym.st_value : 0;
+      }
+      ElfW(Addr) offset = sym_val + addend;
       *target_addr = offset;
 
       LOGD("TLS: R_GENERIC_TLS_DTPREL at %p in %s: offset=%zu", target_addr, dep->img->elf, (size_t)offset);
@@ -1456,7 +1490,8 @@ static bool _linker_process_unified_relocation(struct linker *linker, struct loa
     }
     case R_GENERIC_TLSDESC: {
       ElfW(Addr) *desc = target_addr;
-      ElfW(Addr) tls_offset = r->r_addend;
+      ElfW(Addr) addend = is_rela ? r->r_addend : desc[1];
+      ElfW(Addr) tls_offset = addend;
       struct csoloader_elf *tls_img = dep->img;
       struct tls_indices_data *target_tls_indices = &dep->tls_indices;
       
@@ -1471,7 +1506,7 @@ static bool _linker_process_unified_relocation(struct linker *linker, struct loa
         }
         
         const char *sym_name = dynstr + sym_ent->st_name;
-        struct linker_symbol_info sym = _linker_find_symbol_in_linker_scope(linker, dep->img, sym_name);
+        struct linker_symbol_info sym = _linker_find_tls_symbol_in_linker_scope(linker, dep->img, sym_name);
         if (!sym.img) {
           if (bind != STB_WEAK)  {
             LOGE("TLS symbol '%s' not found for TLSDESC in %s", sym_name, dep->img->elf);
@@ -1482,16 +1517,16 @@ static bool _linker_process_unified_relocation(struct linker *linker, struct loa
           /* INFO: Unresolved weak. Setup resolver that returns -tpidr + addend
                       so result is NULL + addend */
           desc[0] = (ElfW(Addr))&tlsdesc_resolver_unresolved_weak;
-          desc[1] = r->r_addend;
+          desc[1] = addend;
 
-          LOGD("TLS: R_GENERIC_TLSDESC at %p in %s: unresolved weak, addend=%zu", target_addr, dep->img->elf, (size_t)r->r_addend);
+          LOGD("TLS: R_GENERIC_TLSDESC at %p in %s: unresolved weak, addend=%zu", target_addr, dep->img->elf, (size_t)addend);
 
           break;
         }
 
         tls_img = sym.img;
         target_tls_indices = sym.tls_indices;
-        tls_offset += sym_ent->st_value;
+        tls_offset += sym.st_value;
       }
       
       if (!tls_img || !tls_img->tls_segment) {
@@ -1524,7 +1559,7 @@ static bool _linker_process_unified_relocation(struct linker *linker, struct loa
          
          INFO: Since CSOLoader only handles dlopen'd libraries, we cannot support
                  true static TLS. However, we can emulate by computing offset from tpidr. */
-      ElfW(Addr) tls_offset = r->r_addend;
+      ElfW(Addr) tls_offset = is_rela ? r->r_addend : *(ElfW(Addr) *)target_addr;
       struct csoloader_elf *tls_img = dep->img;
       
       if (r->sym_idx != 0) {
@@ -1537,7 +1572,7 @@ static bool _linker_process_unified_relocation(struct linker *linker, struct loa
         }
         
         const char *sym_name = dynstr + sym_ent->st_name;
-        struct linker_symbol_info sym = _linker_find_symbol_in_linker_scope(linker, dep->img, sym_name);
+        struct linker_symbol_info sym = _linker_find_tls_symbol_in_linker_scope(linker, dep->img, sym_name);
         if (!sym.img) {
           if (bind != STB_WEAK) {
             LOGE("TLS symbol '%s' not found for TPREL in %s", sym_name, dep->img->elf);
@@ -1554,7 +1589,7 @@ static bool _linker_process_unified_relocation(struct linker *linker, struct loa
         }
 
         tls_img = sym.img;
-        tls_offset += sym_ent->st_value;
+        tls_offset += sym.st_value;
       }
       
       if (!tls_img || !tls_img->tls_segment) {
@@ -1584,9 +1619,9 @@ static bool _linker_process_unified_relocation(struct linker *linker, struct loa
       break;
     }
     default: {
-      LOGF("Unsupported relocation type: %d in %s.\n - Symbol index: %d\n - Symbol name: %s\n - Offset: %p\n - Addend: %p",
-           r->type, dep->img->elf, r->sym_idx, dynstr + dynsym[r->sym_idx].st_name,
-           target_addr, (void *)r->r_addend);
+      LOGE("Unsupported relocation type: %d in %s (sym_idx=%u, offset=%p)",
+           r->type, dep->img->elf, r->sym_idx, target_addr);
+      return false;
     }
   }
 
@@ -1669,7 +1704,7 @@ static bool _linker_process_relocations(struct linker *linker, struct loaded_dep
         case DT_ANDROID_RELRSZ: relr_sz = d->d_un.d_val; break;
         case DT_ANDROID_RELRENT: {
           if (d->d_un.d_val != sizeof(ElfW(Addr))) {
-            LOGF("Unsupported DT_ANDROID_RELRENT size %zu in %s", (size_t)d->d_un.d_val, dep->img->elf);
+            LOGE("Unsupported DT_ANDROID_RELRENT size %zu in %s", (size_t)d->d_un.d_val, dep->img->elf);
 
             return false;
           }
@@ -1781,15 +1816,27 @@ static bool _linker_process_relocations(struct linker *linker, struct loaded_dep
       sleb128_decoder decoder;
       sleb128_decoder_init(&decoder, packed_data, packed_size);
 
-      uint64_t num_relocs = sleb128_decode(&decoder);
+      int64_t num_relocs_s = 0;
+      int64_t init_offset_s = 0;
+      if (!sleb128_decode(&decoder, &num_relocs_s) || num_relocs_s < 0 ||
+          !sleb128_decode(&decoder, &init_offset_s)) {
+        return false;
+      }
+      uint64_t num_relocs = (uint64_t)num_relocs_s;
 
       struct _linker_unified_r unified_r = {
-        .r_offset = sleb128_decode(&decoder),
+        .r_offset = (ElfW(Addr))init_offset_s,
       };
 
       for (uint64_t i = 0; i < num_relocs; ) {
-        uint64_t group_size = sleb128_decode(&decoder);
-        uint64_t group_flags = sleb128_decode(&decoder);
+        int64_t group_size_s = 0;
+        int64_t group_flags_s = 0;
+        if (!sleb128_decode(&decoder, &group_size_s) || !sleb128_decode(&decoder, &group_flags_s) ||
+            group_size_s <= 0 || (uint64_t)group_size_s > num_relocs - i) {
+          return false;
+        }
+        uint64_t group_size = (uint64_t)group_size_s;
+        uint64_t group_flags = (uint64_t)group_flags_s;
 
         size_t group_r_offset_delta = 0;
 
@@ -1799,20 +1846,24 @@ static bool _linker_process_relocations(struct linker *linker, struct loaded_dep
         const size_t RELOCATION_GROUP_HAS_ADDEND_FLAG = 8;
 
         if (group_flags & RELOCATION_GROUPED_BY_OFFSET_DELTA_FLAG) {
-          group_r_offset_delta = sleb128_decode(&decoder);
+          int64_t delta_s = 0;
+          if (!sleb128_decode(&decoder, &delta_s)) return false;
+          group_r_offset_delta = (size_t)delta_s;
 
           LOGD("Group %llu: Offset delta: %llu", (unsigned long long)i, (unsigned long long)group_r_offset_delta);
         }
 
         if (group_flags & RELOCATION_GROUPED_BY_INFO_FLAG) {
-          ElfW(Addr) r_info = sleb128_decode(&decoder);
+          int64_t r_info_s = 0;
+          if (!sleb128_decode(&decoder, &r_info_s)) return false;
+          ElfW(Addr) r_info = (ElfW(Addr))r_info_s;
           unified_r.sym_idx = ELF_R_SYM(r_info);
           unified_r.type = ELF_R_TYPE(r_info);
 
           LOGD("Group %llu: r_info: %llu, sym_idx: %u, type: %u", (unsigned long long)i, (unsigned long long)r_info, unified_r.sym_idx, unified_r.type);
         }
 
-        size_t group_flags_reloc;
+        size_t group_flags_reloc = 0;
         if (is_rela) {
           group_flags_reloc = group_flags & (RELOCATION_GROUP_HAS_ADDEND_FLAG | RELOCATION_GROUPED_BY_ADDEND_FLAG);
 
@@ -1820,7 +1871,9 @@ static bool _linker_process_relocations(struct linker *linker, struct loaded_dep
             /* INFO: Each relocation has an addend. This is the default situation
                        with lld's current encoder. */
           } else if (group_flags_reloc == (RELOCATION_GROUP_HAS_ADDEND_FLAG | RELOCATION_GROUPED_BY_ADDEND_FLAG)) {
-            unified_r.r_addend += sleb128_decode(&decoder);
+            int64_t addend_delta = 0;
+            if (!sleb128_decode(&decoder, &addend_delta)) return false;
+            unified_r.r_addend += (ElfW(Addr))addend_delta;
           } else {
             unified_r.r_addend = 0;
           }
@@ -1835,18 +1888,25 @@ static bool _linker_process_relocations(struct linker *linker, struct loaded_dep
           if (group_flags & RELOCATION_GROUPED_BY_OFFSET_DELTA_FLAG) {
             unified_r.r_offset += group_r_offset_delta;
           } else {
-            unified_r.r_offset += sleb128_decode(&decoder);
+            int64_t off_delta = 0;
+            if (!sleb128_decode(&decoder, &off_delta)) return false;
+            unified_r.r_offset += (ElfW(Addr))off_delta;
           }
           if ((group_flags & RELOCATION_GROUPED_BY_INFO_FLAG) == 0) {
-            ElfW(Addr) r_info = sleb128_decode(&decoder);
+            int64_t r_info_s = 0;
+            if (!sleb128_decode(&decoder, &r_info_s)) return false;
+            ElfW(Addr) r_info = (ElfW(Addr))r_info_s;
             unified_r.sym_idx = ELF_R_SYM(r_info);
             unified_r.type = ELF_R_TYPE(r_info);
 
             LOGD("Group %llu: r_info: %llu, sym_idx: %u, type: %u", (unsigned long long)j, (unsigned long long)r_info, unified_r.sym_idx, unified_r.type);
           }
 
-          if (is_rela && group_flags_reloc == RELOCATION_GROUP_HAS_ADDEND_FLAG)
-            unified_r.r_addend += sleb128_decode(&decoder);
+          if (is_rela && group_flags_reloc == RELOCATION_GROUP_HAS_ADDEND_FLAG) {
+            int64_t addend_delta = 0;
+            if (!sleb128_decode(&decoder, &addend_delta)) return false;
+            unified_r.r_addend += (ElfW(Addr))addend_delta;
+          }
 
           if (!_linker_process_unified_relocation(linker, dep, &unified_r, load_bias, dynsym, dynstr, is_rela)) return false;
         }
@@ -1948,7 +2008,7 @@ static void _linker_restore_protections(struct csoloader_elf *image) {
       if (page_index < num_pages)
         page_protections[page_index] |= seg_prot;
       else
-        LOGF("Calculated page index %zu out of bounds (num_pages: %zu) for segment in %s", page_index, num_pages, image->elf);
+        LOGE("Calculated page index %zu out of bounds (num_pages: %zu) for segment in %s", page_index, num_pages, image->elf);
 
       current_page += system_page_size;
     }

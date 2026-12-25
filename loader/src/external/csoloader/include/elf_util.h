@@ -97,6 +97,8 @@ void csoloader_elf_destroy(struct csoloader_elf *img);
 
 struct csoloader_elf *csoloader_elf_create(const char *elf, void *base);
 
+bool csoloader_elf_find_symbol_offset(struct csoloader_elf *img, const char *name, bool exported_only, ElfW(Addr) *out_offset, unsigned char *sym_type);
+
 ElfW(Addr) csoloader_elf_symb_offset(struct csoloader_elf *img, const char *name, unsigned char *sym_type);
 
 ElfW(Addr) csoloader_elf_symb_address(struct csoloader_elf *img, const char *name);

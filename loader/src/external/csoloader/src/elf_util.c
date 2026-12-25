@@ -760,9 +760,9 @@ static bool is_dynamic_symbol_visible(const ElfW(Sym) *sym, bool exported_only) 
   return vis == STV_DEFAULT || vis == STV_PROTECTED;
 }
 
-static ElfW(Addr) gnu_symbol_lookup(struct csoloader_elf *restrict img, const char *name, uint32_t hash, unsigned char *sym_type, bool exported_only) {
+static bool gnu_symbol_lookup_ex(struct csoloader_elf *restrict img, const char *name, uint32_t hash, bool exported_only, ElfW(Addr) *out_offset, unsigned char *sym_type) {
   if (img->gnu_nbucket_ == 0 || img->gnu_bloom_size_ == 0 || !img->gnu_bloom_filter_ || !img->gnu_bucket_ || !img->gnu_chain_ || !img->dynsym_start || !img->strtab_start)
-    return 0;
+    return false;
 
   static const size_t bloom_mask_bits = sizeof(uintptr_t) * 8;
 
@@ -772,48 +772,38 @@ static ElfW(Addr) gnu_symbol_lookup(struct csoloader_elf *restrict img, const ch
                    ((uintptr_t)1 << ((hash >> img->gnu_shift2_) % bloom_mask_bits));
 
   if ((mask & bloom_word) != mask) {
-    /* INFO: Very loggy -- generates too much noise. GNU is rarely used for Zygisk context. */
-    /* LOGW("Symbol '%s' (hash %u) filtered out by GNU Bloom Filter (idx %zu, mask 0x%lx, word 0x%lx)",
-           name, hash, bloom_idx, (unsigned long)mask, (unsigned long)bloom_word);
-    */
-
-    return 0;
+    return false;
   }
 
   uint32_t sym_index = img->gnu_bucket_[hash % img->gnu_nbucket_];
   if (sym_index < img->gnu_symndx_) {
-    LOGW("Symbol %s hash %u maps to bucket %u index %u (below gnu_symndx %u), not exported?", name, hash, hash % img->gnu_nbucket_, sym_index, img->gnu_symndx_);
-
-    return 0;
+    return false;
   }
 
   if (!img->dynsym || img->dynsym->sh_entsize < sizeof(ElfW(Sym)) || !img->strtab) {
-    return 0;
+    return false;
   }
 
   ElfW(Word) dynsym_count = (ElfW(Word))(img->dynsym->sh_size / img->dynsym->sh_entsize);
   if (sym_index >= dynsym_count) {
     LOGE("Symbol index %u out of bounds", sym_index);
-
-    return 0;
+    return false;
   }
 
   char *strings = (char *)img->strtab_start;
   uint32_t chain_val = img->gnu_chain_[sym_index - img->gnu_symndx_];
-
   ElfW(Sym) *sym = img->dynsym_start + sym_index;
 
   if (sym->st_name >= img->strtab->sh_size) {
     LOGE("Symbol name offset %u out of bounds", sym->st_name);
-
-    return 0;
+    return false;
   }
 
   if ((((chain_val ^ hash) >> 1) == 0 && strcmp(name, strings + sym->st_name) == 0) && is_dynamic_symbol_visible(sym, exported_only)) {
     unsigned int type = ELF_ST_TYPE(sym->st_info);
     if (sym_type) *sym_type = type;
-
-    return sym->st_value;
+    if (out_offset) *out_offset = sym->st_value;
+    return true;
   }
 
   while ((chain_val & 1) == 0) {
@@ -821,8 +811,7 @@ static ElfW(Addr) gnu_symbol_lookup(struct csoloader_elf *restrict img, const ch
 
     if (sym_index >= dynsym_count) {
       LOGE("Symbol index %u out of bounds during chain walk", sym_index);
-
-      return 0;
+      return false;
     }
 
     chain_val = img->gnu_chain_[sym_index - img->gnu_symndx_];
@@ -830,25 +819,24 @@ static ElfW(Addr) gnu_symbol_lookup(struct csoloader_elf *restrict img, const ch
 
     if (sym->st_name >= img->strtab->sh_size) {
       LOGE("Symbol name offset %u out of bounds", sym->st_name);
-
       break;
     }
 
     if ((((chain_val ^ hash) >> 1) == 0 && strcmp(name, strings + sym->st_name) == 0) && is_dynamic_symbol_visible(sym, exported_only)) {
       unsigned int type = ELF_ST_TYPE(sym->st_info);
       if (sym_type) *sym_type = type;
-
-      return sym->st_value;
+      if (out_offset) *out_offset = sym->st_value;
+      return true;
     }
   }
 
-  return 0;
+  return false;
 }
 
-static ElfW(Addr) elf_symbol_lookup(struct csoloader_elf *restrict img, const char *restrict name, uint32_t hash, unsigned char *sym_type, bool exported_only) {
+static bool elf_symbol_lookup_ex(struct csoloader_elf *restrict img, const char *restrict name, uint32_t hash, bool exported_only, ElfW(Addr) *out_offset, unsigned char *sym_type) {
   if (img->nbucket_ == 0 || !img->bucket_ || !img->chain_ || !img->dynsym ||
       img->dynsym->sh_entsize < sizeof(ElfW(Sym)) || !img->dynsym_start || !img->strtab || !img->strtab_start)
-    return 0;
+    return false;
 
   size_t dynsym_count = img->dynsym->sh_size / img->dynsym->sh_entsize;
   char *strings = (char *)img->strtab_start;
@@ -861,12 +849,21 @@ static ElfW(Addr) elf_symbol_lookup(struct csoloader_elf *restrict img, const ch
     if (strcmp(name, strings + sym->st_name) == 0 && is_dynamic_symbol_visible(sym, exported_only)) {
       unsigned int type = ELF_ST_TYPE(sym->st_info);
       if (sym_type) *sym_type = type;
-
-      return sym->st_value;
+      if (out_offset) *out_offset = sym->st_value;
+      return true;
     }
   }
 
-  return 0;
+  return false;
+}
+
+bool csoloader_elf_find_symbol_offset(struct csoloader_elf *img, const char *name, bool exported_only, ElfW(Addr) *out_offset, unsigned char *sym_type) {
+  if (!img || !name) return false;
+  if (gnu_symbol_lookup_ex(img, name, gnu_hash(name), exported_only, out_offset, sym_type))
+    return true;
+  if (elf_symbol_lookup_ex(img, name, elf_hash(name), exported_only, out_offset, sym_type))
+    return true;
+  return false;
 }
 
 static ElfW(Addr) linear_symbol_lookup_by_prefix(struct csoloader_elf *img, const char *prefix, unsigned char *sym_type) {
@@ -904,16 +901,8 @@ static ElfW(Addr) linear_symbol_lookup_by_prefix(struct csoloader_elf *img, cons
 
 ElfW(Addr) csoloader_elf_symb_offset(struct csoloader_elf *img, const char *name, unsigned char *sym_type) {
   ElfW(Addr) offset = 0;
-
-  offset = gnu_symbol_lookup(img, name, gnu_hash(name), sym_type, false);
-  if (offset != 0) return offset;
-
-  offset = elf_symbol_lookup(img, name, elf_hash(name), sym_type, false);
-  if (offset != 0) return offset;
-
-  /* INFO: Do not fall back to .symtab for dynamic linker resolution.
-             We only resolve against dynamic export tables. */
-
+  if (csoloader_elf_find_symbol_offset(img, name, false, &offset, sym_type))
+    return offset;
   return 0;
 }
 
@@ -923,11 +912,8 @@ ElfW(Addr) csoloader_elf_symb_address_exported(struct csoloader_elf *img, const 
   unsigned char sym_type = 0;
   ElfW(Addr) offset = 0;
 
-  offset = gnu_symbol_lookup(img, name, gnu_hash(name), &sym_type, true);
-  if (offset == 0)
-    offset = elf_symbol_lookup(img, name, elf_hash(name), &sym_type, true);
-
-  if (offset == 0 || !img->base) return 0;
+  if (!csoloader_elf_find_symbol_offset(img, name, true, &offset, &sym_type) || !img->base)
+    return 0;
 
   if (sym_type == STT_GNU_IFUNC)
     return handle_indirect_symbol(img, offset);
