@@ -1,6 +1,7 @@
 #!/system/bin/sh
 
 set -e
+umask 077
 
 case "$0" in
   */*) MODDIR=$(cd "${0%/*}" && pwd) ;;
@@ -10,7 +11,7 @@ cd "$MODDIR"
 
 create_sys_perm() {
   mkdir -p "$1"
-  chmod 511 "$1"
+  chmod 700 "$1"
   chcon u:object_r:system_file:s0 "$1" 2>/dev/null || true
 }
 

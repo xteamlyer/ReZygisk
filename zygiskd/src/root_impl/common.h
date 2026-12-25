@@ -28,6 +28,8 @@ void root_impls_setup(bool configure_umount);
 
 void get_impl(struct root_impl *uimpl);
 
+void root_impl_configure_umount(void);
+
 bool uid_granted_root(uid_t uid);
 
 bool uid_should_umount(uid_t uid);

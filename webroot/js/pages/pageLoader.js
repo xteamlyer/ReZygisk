@@ -6,9 +6,30 @@ import { runMainPageTransition, runMiniPageEnter, runMiniPageLeave } from './ani
 /* INFO: Prototypes */
 import utils from './utils.js'
 
-const moduleName = 'TreatWheel'
+const moduleName = 'ReZygisk'
+const legacyModuleName = 'TreatWheel'
 const head = document.getElementsByTagName('head')[0]
 const miniPageRegex = /mini_(.*)_(.*)/
+
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+function setCssMedia(pageId, media) {
+  const el = document.getElementById(`${pageId}_css`)
+  if (el) el.media = media
+}
+
+function getSavedLanguage() {
+  return localStorage.getItem(`/${moduleName}/language`) ||
+         localStorage.getItem(`/${legacyModuleName}/language`) ||
+         'en_US'
+}
 
 export const allMainPages = [
   'home',
@@ -70,11 +91,12 @@ async function solveStrings(html, pageId) {
         }
 
         if (value !== undefined) {
-          html = html.replace(match, value)
+          const escaped = escapeHtml(value)
+          html = html.replace(match, () => escaped)
         }
       })
     } catch (e) {
-      toast(`Failed to load ${localStorage.getItem(`/${moduleName}/language`) || 'en_US'} strings. Entering safe mode.`)
+      toast(`Failed to load ${getSavedLanguage()} strings. Entering safe mode.`)
     }
   }
 
@@ -355,7 +377,7 @@ export async function loadPage(pageId, fromPopstate = false) {
     const targetNeedsRevert = isHTMLUnused(pageSpecificContent, pageId)
 
     if (targetNeedsRevert) revertHTMLUnuse(pageSpecificContent, pageId)
-    if (!isMainToMain) document.getElementById(`${pageId}_css`).media = 'all'
+    if (!isMainToMain) setCssMedia(pageId, 'all')
 
     if (!currentPage) {
       await initializePage(pageId, pageSpecificContent, targetNeedsRevert)
@@ -399,7 +421,7 @@ export async function loadPage(pageId, fromPopstate = false) {
 
           await runMiniPageLeave(pageSpecificContent)
           unuseHTML(pageSpecificContent, pageId, false)
-          document.getElementById(`${pageId}_css`).media = 'not all'
+          setCssMedia(pageId, 'not all')
         } finally {
           isPageTransitioning = false
         }
@@ -431,13 +453,13 @@ export async function loadPage(pageId, fromPopstate = false) {
       /* INFO: Leaving a mini page always closes its overlay first, then opens the target page. */
       await runMiniPageLeave(currentPageContent)
       unuseHTML(currentPageContent, currentPage)
-      document.getElementById(`${currentPage}_css`).media = 'not all'
+      setCssMedia(currentPage, 'not all')
 
       const parentPage = miniPageRegex.exec(currentPage)[1]
       if (parentPage !== pageId && !targetIsMiniPage) {
         document.getElementById(`${parentPage}_content`).style.display = 'none'
         unuseHTML(document.getElementById(`${parentPage}_content`), parentPage, false)
-        document.getElementById(`${parentPage}_css`).media = 'not all'
+        setCssMedia(parentPage, 'not all')
       }
 
       await initializePage(pageId, pageSpecificContent, targetNeedsRevert)
@@ -454,14 +476,14 @@ export async function loadPage(pageId, fromPopstate = false) {
 
     const transitionDirection = allMainPages.indexOf(pageId) > allMainPages.indexOf(currentPage) ? 1 : -1
 
-    document.getElementById(`${pageId}_css`).media = 'all'
+    setCssMedia(pageId, 'all')
     utils.removeAllListeners()
     await initializePage(pageId, pageSpecificContent, targetNeedsRevert)
 
     await runMainPageTransition(currentPageContent, pageSpecificContent, transitionDirection)
 
     unuseHTML(currentPageContent, currentPage, false)
-    document.getElementById(`${currentPage}_css`).media = 'not all'
+    setCssMedia(currentPage, 'not all')
 
     transitionOk = true
     return true
@@ -580,7 +602,7 @@ export async function reloadPage() {
 }
 
 export function getStrings(pageId, forceDefault = false) {
-  return fetch(`lang/${forceDefault ? 'en_US' : (localStorage.getItem(`/${moduleName}/language`) || 'en_US')}.json`)
+  return fetch(`lang/${forceDefault ? 'en_US' : getSavedLanguage()}.json`)
     .then((response) => {
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
       return response.json()

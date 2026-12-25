@@ -29,6 +29,9 @@ void *csoloader_get_symbol(struct csoloader *lib, const char *symbol_name);
 /* INFO: Deinitializes all internal global resources */
 void csoloader_deinit(void);
 
+/* INFO: Returns true if any abandoned library still relies on csoloader TLS runtime */
+bool csoloader_has_persistent_runtime(void);
+
 #ifdef __cplusplus
 }
 #endif

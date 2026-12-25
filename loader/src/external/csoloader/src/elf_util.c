@@ -104,7 +104,15 @@ static int dl_cb(struct dl_phdr_info *info, size_t size, void *data) {
       return 1;
     }
 
-    img->base = (void *)info->dlpi_addr;
+    uintptr_t base = (uintptr_t)info->dlpi_addr;
+    for (ElfW(Half) i = 0; i < info->dlpi_phnum; i++) {
+      const ElfW(Phdr) *phdr = &info->dlpi_phdr[i];
+      if (phdr->p_type == PT_LOAD && phdr->p_offset == 0) {
+        base = (uintptr_t)info->dlpi_addr + phdr->p_vaddr;
+        break;
+      }
+    }
+    img->base = (void *)base;
     free(img->elf);
     img->elf = dup;
 
@@ -173,12 +181,12 @@ void *csoloader_reserve_high(size_t size, int prot) {
   #else
     struct rlimit stack_limit;
     if (getrlimit(RLIMIT_STACK, &stack_limit) == -1 || stack_limit.rlim_cur == RLIM_INFINITY)
-      return MAP_FAILED;
+      return mmap(NULL, map_size, prot, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 
     char here;
     uintptr_t sp_page = _page_start((uintptr_t)&here, page_size);
     if (stack_limit.rlim_cur >= (rlim_t)sp_page)
-      return MAP_FAILED;
+      return mmap(NULL, map_size, prot, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 
     size_t stack_guard_gap = page_size * 256;
     if (map_size > SIZE_MAX - stack_guard_gap)
@@ -186,7 +194,7 @@ void *csoloader_reserve_high(size_t size, int prot) {
 
     uintptr_t avail = sp_page - (uintptr_t)stack_limit.rlim_cur;
     if (avail <= stack_guard_gap + map_size)
-      return MAP_FAILED;
+      return mmap(NULL, map_size, prot, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 
     uintptr_t hint = avail - (stack_guard_gap + map_size);
 
@@ -211,7 +219,7 @@ void *csoloader_reserve_high(size_t size, int prot) {
       hint -= map_size;
     }
 
-    return MAP_FAILED;
+    return mmap(NULL, map_size, prot, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   #endif
 }
 
@@ -570,62 +578,38 @@ struct csoloader_elf *csoloader_elf_create(const char *elf, void *base) {
       dyn = (ElfW(Dyn) *)((uintptr_t)img->base + dynamic_vaddr - img->bias);
 
     if (dyn) for (ElfW(Dyn) *d = dyn; d->d_tag != DT_NULL; ++d) {
-      uintptr_t ptr_val = (uintptr_t)img->base + d->d_un.d_ptr - img->bias;
+      uintptr_t ptr_val = d->d_un.d_ptr ? ((uintptr_t)img->base + d->d_un.d_ptr - img->bias) : 0;
       switch (d->d_tag) {
         case DT_INIT: {
-          img->init_func = (linker_simple_func_t)ptr_val;
-
-          // LOGD("Found DT_INIT for %s at %p", img->elf, img->init_func);
-
+          if (ptr_val) img->init_func = (linker_simple_func_t)ptr_val;
           break;
         }
         case DT_FINI: {
-          img->fini_func = (linker_simple_func_t)ptr_val;
-
-          // LOGD("Found DT_FINI for %s at %p", img->elf, img->fini_func);
-
+          if (ptr_val) img->fini_func = (linker_simple_func_t)ptr_val;
           break;
         }
         case DT_PREINIT_ARRAY: {
-          img->preinit_array = (linker_ctor_function_t *)ptr_val;
-
-          // LOGD("Found DT_PREINIT_ARRAY for %s at %p", img->elf, img->preinit_array);
-
+          if (ptr_val) img->preinit_array = (linker_ctor_function_t *)ptr_val;
           break;
         }
         case DT_PREINIT_ARRAYSZ: {
           img->preinit_array_count = d->d_un.d_val / sizeof(ElfW(Addr));
-
-          // LOGD("Found DT_PREINIT_ARRAYSZ for %s: %zu entries", img->elf, img->preinit_array_count);
-
           break;
         }
         case DT_INIT_ARRAY: {
-          img->init_array = (linker_ctor_function_t *)ptr_val;
-
-          // LOGD("Found DT_INIT_ARRAY for %s at %p", img->elf, img->init_array);
-
+          if (ptr_val) img->init_array = (linker_ctor_function_t *)ptr_val;
           break;
         }
         case DT_INIT_ARRAYSZ: {
           img->init_array_count = d->d_un.d_val / sizeof(ElfW(Addr));
-
-          // LOGD("Found DT_INIT_ARRAYSZ for %s: %zu entries", img->elf, img->init_array_count);
-
           break;
         }
         case DT_FINI_ARRAY: {
-          img->fini_array = (linker_dtor_function_t *)ptr_val;
-
-          // LOGD("Found DT_FINI_ARRAY for %s at %p", img->elf, img->fini_array);
-
+          if (ptr_val) img->fini_array = (linker_dtor_function_t *)ptr_val;
           break;
         }
         case DT_FINI_ARRAYSZ: {
           img->fini_array_count = d->d_un.d_val / sizeof(linker_dtor_function_t);
-
-          // LOGD("Found DT_FINI_ARRAYSZ for %s: %zu entries", img->elf, img->fini_array_count);
-
           break;
         }
       }
@@ -756,6 +740,7 @@ static bool load_symtabs(struct csoloader_elf *img) {
     }
   }
 
+  img->symtabs_count_ = current_valid_index;
   return true;
 }
 
@@ -802,15 +787,19 @@ static ElfW(Addr) gnu_symbol_lookup(struct csoloader_elf *restrict img, const ch
     return 0;
   }
 
-  char *strings = (char *)img->strtab_start;
-  uint32_t chain_val = img->gnu_chain_[sym_index - img->gnu_symndx_];
+  if (!img->dynsym || img->dynsym->sh_entsize < sizeof(ElfW(Sym)) || !img->strtab) {
+    return 0;
+  }
 
-  ElfW(Word) dynsym_count = img->dynsym->sh_size / img->dynsym->sh_entsize;
+  ElfW(Word) dynsym_count = (ElfW(Word))(img->dynsym->sh_size / img->dynsym->sh_entsize);
   if (sym_index >= dynsym_count) {
     LOGE("Symbol index %u out of bounds", sym_index);
 
     return 0;
   }
+
+  char *strings = (char *)img->strtab_start;
+  uint32_t chain_val = img->gnu_chain_[sym_index - img->gnu_symndx_];
 
   ElfW(Sym) *sym = img->dynsym_start + sym_index;
 
@@ -857,13 +846,17 @@ static ElfW(Addr) gnu_symbol_lookup(struct csoloader_elf *restrict img, const ch
 }
 
 static ElfW(Addr) elf_symbol_lookup(struct csoloader_elf *restrict img, const char *restrict name, uint32_t hash, unsigned char *sym_type, bool exported_only) {
-  if (img->nbucket_ == 0 || !img->bucket_ || !img->chain_ || !img->dynsym_start || !img->strtab_start)
+  if (img->nbucket_ == 0 || !img->bucket_ || !img->chain_ || !img->dynsym ||
+      img->dynsym->sh_entsize < sizeof(ElfW(Sym)) || !img->dynsym_start || !img->strtab || !img->strtab_start)
     return 0;
 
+  size_t dynsym_count = img->dynsym->sh_size / img->dynsym->sh_entsize;
   char *strings = (char *)img->strtab_start;
 
-  for (size_t n = img->bucket_[hash % img->nbucket_]; n != STN_UNDEF; n = img->chain_[n]) {
+  size_t steps = 0;
+  for (size_t n = img->bucket_[hash % img->nbucket_]; n != STN_UNDEF && n < dynsym_count && steps < dynsym_count; n = img->chain_[n], steps++) {
     ElfW(Sym) *sym = img->dynsym_start + n;
+    if (sym->st_name >= img->strtab->sh_size) break;
 
     if (strcmp(name, strings + sym->st_name) == 0 && is_dynamic_symbol_visible(sym, exported_only)) {
       unsigned int type = ELF_ST_TYPE(sym->st_info);
@@ -894,6 +887,7 @@ static ElfW(Addr) linear_symbol_lookup_by_prefix(struct csoloader_elf *img, cons
 
   for (size_t i = 0; i < img->symtabs_count_; i++) {
     ElfW(Sym) *sym = img->symtabs_[i];
+    if (!sym) continue;
 
     const char *name = offsetOf_char(img->header, img->symstr_offset_for_symtab) + sym->st_name;
     if (sym->st_shndx == SHN_UNDEF || strncmp(name, prefix, prefix_len) != 0)
@@ -1053,6 +1047,7 @@ struct sym_info csoloader_elf_get_symbol(struct csoloader_elf *img, uintptr_t ad
 
   for (size_t i = 0; i < img->symtabs_count_; i++) {
     ElfW(Sym) *sym = img->symtabs_[i];
+    if (!sym) continue;
     if (!sym || sym->st_value == 0 || sym->st_size == 0) continue;
 
     ElfW(Addr) sym_start = (ElfW(Addr))((uintptr_t)img->base + sym->st_value - img->bias);

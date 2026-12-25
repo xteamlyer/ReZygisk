@@ -11,6 +11,12 @@ if (!sys_theme || !Object.prototype.hasOwnProperty.call(themeList, sys_theme)) {
 }
 themeList[sys_theme](true)
 
+const savedLang = localStorage.getItem('/ReZygisk/language') || localStorage.getItem('/TreatWheel/language') || ''
+const mainHtml = document.getElementById('main_html')
+if (mainHtml) {
+  mainHtml.setAttribute('dir', savedLang.includes('ar_') ? 'rtl' : 'ltr')
+}
+
 let ConfigState = {}
 try {
   ConfigState = JSON.parse(localStorage.getItem('/ReZygisk/webui_config') || '{}') || {}

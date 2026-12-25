@@ -57,4 +57,6 @@ bool linker_link(struct linker *linker);
 
 void linker_deinit(void);
 
+bool linker_has_persistent_runtime(void);
+
 #endif /* LINKER_H */

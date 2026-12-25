@@ -31,6 +31,10 @@ void get_impl(struct root_impl *uimpl) {
   *uimpl = impl;
 }
 
+void root_impl_configure_umount(void) {
+  if (impl.impl == KernelSU) ksu_configure_umount();
+}
+
 bool uid_granted_root(uid_t uid) {
   return impl.impl == KernelSU ? ksu_uid_granted_root(uid) : false;
 }
@@ -65,6 +69,7 @@ uid_t uid_from_pkg(const char *restrict pkg) {
       continue;
     }
 
+    if (APP_ID(st.st_uid) < 10000u) continue;
     uid = APP_ID(st.st_uid);
     break;
   }
@@ -74,7 +79,8 @@ uid_t uid_from_pkg(const char *restrict pkg) {
   if (!uid) {
     char data_path[PATH_MAX];
     int n = snprintf(data_path, sizeof(data_path), "/data/data/%s", pkg);
-    if (n > 0 && (size_t)n < sizeof(data_path) && stat(data_path, &st) == 0) {
+    if (n > 0 && (size_t)n < sizeof(data_path) && stat(data_path, &st) == 0 &&
+        APP_ID(st.st_uid) >= 10000u) {
       uid = APP_ID(st.st_uid);
     }
   }

@@ -18,14 +18,21 @@
 
 #ifdef __aarch64__
   /* INFO: In ARM64, we clear the following caller-saved registers:
-             NEON: v0..v7, v16..v31 (v8..v15 lower 64-bit are callee-saved)
-             GPR : x6, x7, x11..x17
+             NEON: v0..v7, v16..v31, and upper 64 bits of v8..v15 (lower 64-bit d8..d15 are callee-saved)
+             GPR : x2..x17
   */
   __attribute__((always_inline))
   static inline void registers_clear(void) {
     __asm__ volatile(
+      "mov x2, xzr\n"
+      "mov x3, xzr\n"
+      "mov x4, xzr\n"
+      "mov x5, xzr\n"
       "mov x6, xzr\n"
       "mov x7, xzr\n"
+      "mov x8, xzr\n"
+      "mov x9, xzr\n"
+      "mov x10, xzr\n"
       "mov x11, xzr\n"
       "mov x12, xzr\n"
       "mov x13, xzr\n"
@@ -41,6 +48,14 @@
       "movi v5.16b, #0\n"
       "movi v6.16b, #0\n"
       "movi v7.16b, #0\n"
+      "ins v8.d[1], xzr\n"
+      "ins v9.d[1], xzr\n"
+      "ins v10.d[1], xzr\n"
+      "ins v11.d[1], xzr\n"
+      "ins v12.d[1], xzr\n"
+      "ins v13.d[1], xzr\n"
+      "ins v14.d[1], xzr\n"
+      "ins v15.d[1], xzr\n"
       "movi v16.16b, #0\n"
       "movi v17.16b, #0\n"
       "movi v18.16b, #0\n"
@@ -57,7 +72,8 @@
       "movi v29.16b, #0\n"
       "movi v30.16b, #0\n"
       "movi v31.16b, #0\n"
-      : : : "x6","x7","x11","x12","x13","x14","x15","x16","x17",
+      : : : "x2","x3","x4","x5","x6","x7","x8","x9","x10",
+            "x11","x12","x13","x14","x15","x16","x17",
             "v0","v1","v2","v3","v4","v5","v6","v7",
             "v16","v17","v18","v19","v20","v21","v22","v23",
             "v24","v25","v26","v27","v28","v29","v30","v31"

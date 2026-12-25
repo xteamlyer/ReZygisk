@@ -1011,14 +1011,14 @@ static void write_json_escaped(FILE *fp, const char *s) {
     }                                                                                       \
   }
 
-static bool commit_tmp_file(FILE *fp, const char *tmp_path, const char *dst_path) {
+static bool commit_tmp_file(FILE *fp, const char *tmp_path, const char *dst_path, mode_t mode) {
   bool err = (ferror(fp) != 0);
   if (fclose(fp) != 0) err = true;
   if (err) {
     unlink(tmp_path);
     return false;
   }
-  chmod(tmp_path, 0644);
+  chmod(tmp_path, mode);
   if (rename(tmp_path, dst_path) == -1) {
     PLOGE("rename %s", dst_path);
     unlink(tmp_path);
@@ -1037,7 +1037,7 @@ static bool update_status(const char *message) {
 
   if (message) {
     fprintf(prop, "%s[%s] %s", pre_section, message, post_section);
-    return commit_tmp_file(prop, MODULE_PROP_TMP, MODULE_PROP_PATH);
+    return commit_tmp_file(prop, MODULE_PROP_TMP, MODULE_PROP_PATH, 0644);
   }
 
   char status_text[512];
@@ -1069,7 +1069,7 @@ static bool update_status(const char *message) {
   WRITE_STATUS_ABI(32)
 
   fprintf(prop, "%s[%s] %s", pre_section, status_text, post_section);
-  if (!commit_tmp_file(prop, MODULE_PROP_TMP, MODULE_PROP_PATH)) {
+  if (!commit_tmp_file(prop, MODULE_PROP_TMP, MODULE_PROP_PATH, 0644)) {
     return false;
   }
 
@@ -1157,7 +1157,7 @@ static bool update_status(const char *message) {
     }
 
     fprintf(json, "}\n");
-    commit_tmp_file(json, STATE_JSON_TMP, STATE_JSON_PATH);
+    commit_tmp_file(json, STATE_JSON_TMP, STATE_JSON_PATH, 0600);
   } else {
     if (remove(STATE_JSON_PATH) == -1 && errno != ENOENT) {
       PLOGE("failed to remove state.json");

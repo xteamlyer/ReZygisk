@@ -233,6 +233,12 @@ static bool plti_internal_set_got_entry(struct elf_info *info, uintptr_t got_add
     break;
   }
 
+  /* INFO: Never mremap libc.so's own RELRO while invoking libc functions below;
+             use direct page-scoped mprotect for libc.so. */
+  bool skip_stash = (info->path &&
+                     (strcmp(info->path, "libc.so") == 0 || strstr(info->path, "/libc.so") != NULL));
+  if (skip_stash) goto apply_hook;
+
   if (!stash) {
     /* INFO: Don't call LOGE -- or else it will try to access GOT while it's being modified */
     void *backup_addr = reserve_high_memory(vma_len);
@@ -333,6 +339,14 @@ static bool plti_internal_add_hook(struct plti *ctx, const char *lib_name, const
     return false;
   }
 
+  size_t initial_hook_count = ctx->hook_count;
+  uintptr_t *saved_callbacks = (uintptr_t *)calloc(plt_addr_count, sizeof(uintptr_t));
+  if (!saved_callbacks) {
+    LOGE("Failed to allocate saved callbacks array");
+    free(plt_addrs);
+    return false;
+  }
+
   for (size_t i = 0; i < plt_addr_count; i++) {
     uintptr_t plt_addr = plt_addrs[i];
     if (!plt_addr) continue;
@@ -341,28 +355,27 @@ static bool plti_internal_add_hook(struct plti *ctx, const char *lib_name, const
                backup is only written once (first slot), which is sufficient for
                single-symbol hooks. Prefix hooks share one backup pointer. */
     uintptr_t original_callback = *((uintptr_t *)plt_addr);
+    saved_callbacks[i] = original_callback;
     if (backup && *backup == NULL) {
       *backup = (void *)original_callback;
     }
 
-    /* INFO: Modify GOT first. If this fails, no metadata is committed. */
+    /* INFO: Modify GOT first. If this fails, roll back all prior slots from this call. */
     if (!plti_internal_set_got_entry(target_info, plt_addr, new_callback)) {
       LOGE("Failed to set GOT entry for PLT hook at 0x%" PRIxPTR, plt_addr);
 
-      /* INFO: Rollback only the slots already hooked in this call.
-                 Iterate ctx->hooks in reverse to find entries added by this call. */
-      for (size_t j = ctx->hook_count; j > 0; j--) {
-        struct plti_hook *h = &ctx->hooks[j - 1];
-        if (strcmp(h->lib_name, lib_name) != 0) continue;
-        if (strcmp(h->name, name) != 0) continue;
-
-        uintptr_t hooked_plt = (uintptr_t)h->address;
-        if (!hooked_plt) continue;
-
-        /* NOTE: If rollback fails, state is inconsistent. This is best-effort. */
-        plti_internal_set_got_entry(target_info, hooked_plt, (void *)original_callback);
+      for (size_t k = i; k > 0; k--) {
+        if (plt_addrs[k - 1]) {
+          plti_internal_set_got_entry(target_info, plt_addrs[k - 1], (void *)saved_callbacks[k - 1]);
+        }
       }
+      for (size_t j = initial_hook_count; j < ctx->hook_count; j++) {
+        free((void *)ctx->hooks[j].lib_name);
+        free((void *)ctx->hooks[j].name);
+      }
+      ctx->hook_count = initial_hook_count;
 
+      free(saved_callbacks);
       free(plt_addrs);
 
       return false;
@@ -373,9 +386,18 @@ static bool plti_internal_add_hook(struct plti *ctx, const char *lib_name, const
     if (!new_hooks) {
       LOGE("Failed to reallocate hooks array");
 
-      /* INFO: Metadata allocation failed but GOT is already hooked. Unhook to stay consistent. */
-      plti_internal_set_got_entry(target_info, plt_addr, (void *)original_callback);
+      for (size_t k = i + 1; k > 0; k--) {
+        if (plt_addrs[k - 1]) {
+          plti_internal_set_got_entry(target_info, plt_addrs[k - 1], (void *)saved_callbacks[k - 1]);
+        }
+      }
+      for (size_t j = initial_hook_count; j < ctx->hook_count; j++) {
+        free((void *)ctx->hooks[j].lib_name);
+        free((void *)ctx->hooks[j].name);
+      }
+      ctx->hook_count = initial_hook_count;
 
+      free(saved_callbacks);
       free(plt_addrs);
 
       return false;
@@ -386,8 +408,18 @@ static bool plti_internal_add_hook(struct plti *ctx, const char *lib_name, const
     if (!ctx->hooks[ctx->hook_count].lib_name) {
       LOGE("Failed to duplicate library name for hook %s in library %s", name, lib_name);
 
-      plti_internal_set_got_entry(target_info, plt_addr, (void *)original_callback);
+      for (size_t k = i + 1; k > 0; k--) {
+        if (plt_addrs[k - 1]) {
+          plti_internal_set_got_entry(target_info, plt_addrs[k - 1], (void *)saved_callbacks[k - 1]);
+        }
+      }
+      for (size_t j = initial_hook_count; j < ctx->hook_count; j++) {
+        free((void *)ctx->hooks[j].lib_name);
+        free((void *)ctx->hooks[j].name);
+      }
+      ctx->hook_count = initial_hook_count;
 
+      free(saved_callbacks);
       free(plt_addrs);
 
       return false;
@@ -398,8 +430,18 @@ static bool plti_internal_add_hook(struct plti *ctx, const char *lib_name, const
       LOGE("Failed to duplicate hook name for hook %s in library %s", name, lib_name);
 
       free((void *)ctx->hooks[ctx->hook_count].lib_name);
-      plti_internal_set_got_entry(target_info, plt_addr, (void *)original_callback);
+      for (size_t k = i + 1; k > 0; k--) {
+        if (plt_addrs[k - 1]) {
+          plti_internal_set_got_entry(target_info, plt_addrs[k - 1], (void *)saved_callbacks[k - 1]);
+        }
+      }
+      for (size_t j = initial_hook_count; j < ctx->hook_count; j++) {
+        free((void *)ctx->hooks[j].lib_name);
+        free((void *)ctx->hooks[j].name);
+      }
+      ctx->hook_count = initial_hook_count;
 
+      free(saved_callbacks);
       free(plt_addrs);
 
       return false;
@@ -409,6 +451,7 @@ static bool plti_internal_add_hook(struct plti *ctx, const char *lib_name, const
     ctx->hook_count++;
   }
 
+  free(saved_callbacks);
   free(plt_addrs);
 
   return true;
@@ -488,9 +531,6 @@ static bool plti_internal_remove_hook(struct plti *ctx, const char *lib_name, co
       return false;
     }
 
-    free((void *)ctx->hooks[i].lib_name);
-    free((void *)ctx->hooks[i].name);
-
     continue;
 
     /* INFO: If it doesn't match, add to the new hooks array */
@@ -502,6 +542,14 @@ static bool plti_internal_remove_hook(struct plti *ctx, const char *lib_name, co
 
         new_hook_idx++;
       }
+  }
+
+  for (size_t i = 0; i < ctx->hook_count; i++) {
+    if (strcmp(ctx->hooks[i].lib_name, lib_name) == 0 &&
+        strcmp(ctx->hooks[i].name, name) == 0) {
+      free((void *)ctx->hooks[i].lib_name);
+      free((void *)ctx->hooks[i].name);
+    }
   }
 
   struct plti_hook *old_hooks = ctx->hooks;

@@ -18,6 +18,9 @@
 static const char *const ksu_manager_pkgs[] = {
   "me.weishu.kernelsu",
   "com.rifsxd.ksunext",
+  "com.sukisu.ultra",
+  "me.weishu.kernelsu.debug",
+  "com.rifsxd.ksunext.debug",
 };
 
 /* INFO: It would be presumed it is a unsigned int,
@@ -87,14 +90,15 @@ void ksu_get_existence(struct root_impl_state *state, bool configure_umount) {
     goto try_prctl;
 
   syscall(SYS_reboot, KSU_INSTALL_MAGIC1, KSU_INSTALL_MAGIC2, 0, (void *)&ksu_fd);
-  if (ksu_fd == -1) {
+  if (ksu_fd < 0) {
+    ksu_fd = -1;
     try_prctl:
 
     /* INFO: Perhaps it uses the old ksuctl interface */
     int reply_ok = 0;
 
     int version = 0;
-    prctl(KSU_INSTALL_MAGIC1, CMD_GET_VERSION, &version, 0, &reply_ok);
+    prctl(KSU_INSTALL_MAGIC1, (unsigned long)CMD_GET_VERSION, (unsigned long)&version, 0UL, (unsigned long)&reply_ok);
 
     if (version == 0) state->state = Abnormal;
     else if (version >= MIN_KSU_VERSION) {
@@ -110,7 +114,7 @@ void ksu_get_existence(struct root_impl_state *state, bool configure_umount) {
 
       char mode[16] = { 0 };
       reply_ok = 0;
-      prctl(KSU_INSTALL_MAGIC1, CMD_HOOK_MODE, mode, NULL, &reply_ok);
+      prctl(KSU_INSTALL_MAGIC1, (unsigned long)CMD_HOOK_MODE, (unsigned long)mode, 0UL, (unsigned long)&reply_ok);
 
       if (mode[0] != '\0') state->variant = KNext;
       else state->variant = KOfficial;
@@ -122,7 +126,7 @@ void ksu_get_existence(struct root_impl_state *state, bool configure_umount) {
                 it. */
       uid_t probe_uid = 0;
       reply_ok = 0;
-      prctl(KSU_INSTALL_MAGIC1, CMD_GET_MANAGER_UID, &probe_uid, NULL, &reply_ok);
+      prctl(KSU_INSTALL_MAGIC1, (unsigned long)CMD_GET_MANAGER_UID, (unsigned long)&probe_uid, 0UL, (unsigned long)&reply_ok);
 
       if (reply_ok == KSU_INSTALL_MAGIC1) {
         LOGI("KernelSU implementation supports CMD_GET_MANAGER_UID.");
@@ -174,11 +178,28 @@ void ksu_get_existence(struct root_impl_state *state, bool configure_umount) {
   state->state = Supported;
 }
 
+void ksu_configure_umount(void) {
+  if (!ksu_uses_new_ksuctl || ksu_fd == -1) return;
+
+  struct ksu_set_feature_cmd cmd = {
+    .feature_id = 1, /* INFO: kernel_umount */
+    ._pad = 0,
+    .value = 0
+  };
+
+  /* INFO: Tell KernelSU to not umount, and let us handle it */
+  if (ioctl(ksu_fd, KSU_IOCTL_SET_FEATURE, &cmd) == -1) {
+    LOGW("Failed to ioctl KSU_IOCTL_SET_FEATURE: %s", strerror(errno));
+
+    /* INFO: Not a fatal error, just log and continue */
+  }
+}
+
 bool ksu_uid_granted_root(uid_t uid) {
   if (!ksu_uses_new_ksuctl) {
     bool granted = false;
     uint32_t result = 0;
-    prctl(KSU_INSTALL_MAGIC1, CMD_UID_GRANTED_ROOT, uid, &granted, &result);
+    prctl(KSU_INSTALL_MAGIC1, (unsigned long)CMD_UID_GRANTED_ROOT, (unsigned long)uid, (unsigned long)&granted, (unsigned long)&result);
 
     if ((int)result != KSU_INSTALL_MAGIC1) return false;
 
@@ -205,7 +226,7 @@ bool ksu_uid_should_umount(uid_t uid) {
   if (!ksu_uses_new_ksuctl) {
     bool should_umount = false;
     uint32_t result = 0;
-    prctl(KSU_INSTALL_MAGIC1, CMD_UID_SHOULD_UMOUNT, uid, &should_umount, &result);
+    prctl(KSU_INSTALL_MAGIC1, (unsigned long)CMD_UID_SHOULD_UMOUNT, (unsigned long)uid, (unsigned long)&should_umount, (unsigned long)&result);
 
     if ((int)result != KSU_INSTALL_MAGIC1) return false;
 
@@ -261,7 +282,7 @@ bool ksu_uid_is_manager(uid_t uid) {
       int reply_ok = 0;
 
       uid_t manager_uid = 0;
-      prctl(KSU_INSTALL_MAGIC1, CMD_GET_MANAGER_UID, &manager_uid, NULL, &reply_ok);
+      prctl(KSU_INSTALL_MAGIC1, (unsigned long)CMD_GET_MANAGER_UID, (unsigned long)&manager_uid, 0UL, (unsigned long)&reply_ok);
 
       if (reply_ok == KSU_INSTALL_MAGIC1 && manager_uid != 0 && manager_uid != (uid_t)-1) {
         return APP_ID(uid) == APP_ID(manager_uid);
@@ -283,8 +304,8 @@ bool ksu_uid_is_manager(uid_t uid) {
     struct ksu_get_manager_uid_cmd cmd = { 0 };
     if (ioctl(ksu_fd, KSU_IOCTL_GET_MANAGER_UID, &cmd) == 0 &&
         cmd.uid != 0 && cmd.uid != (uint32_t)-1) {
-      /* INFO: KernelSU's IOCTL command already returns the app_id. */
-      return APP_ID(uid) == cmd.uid;
+      /* INFO: Normalize with APP_ID in case a fork returns a full multi-user UID. */
+      return APP_ID(uid) == APP_ID(cmd.uid);
     }
   }
 

@@ -12,7 +12,7 @@ allow zygote ksu dir search
 allow zygote ksu {lnk_file file} read
 
 allow zygote adb_data_file dir search
-allow zygote adb_data_file file *
+allow zygote adb_data_file file {read open getattr map execute}
 allow zygote proc file {read open}
 allow zygote nsfs file {read open}
 allow zygote zygote process execmem

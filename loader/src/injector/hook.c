@@ -187,19 +187,23 @@ static bool plt_hook_list_add(const char *lib_path, const char *symbol, void *ne
 
 static bool update_mnt_ns(enum mount_namespace_state mns_state, bool dry_run) {
   char ns_path[PATH_MAX];
+  bool ok = false;
   if (!rezygiskd_update_mns(mns_state, ns_path, sizeof(ns_path))) {
     PLOGE("Failed to update mount namespace");
 
-    return false;
+    goto out;
   }
 
-  if (dry_run) return true;
+  if (dry_run) {
+    ok = true;
+    goto out;
+  }
 
   int updated_ns = open(ns_path, O_RDONLY | O_CLOEXEC);
   if (updated_ns == -1) {
     PLOGE("Failed to open mount namespace [%s]", ns_path);
 
-    return false;
+    goto out;
   }
 
 #ifndef NDEBUG
@@ -215,12 +219,16 @@ static bool update_mnt_ns(enum mount_namespace_state mns_state, bool dry_run) {
 
     close(updated_ns);
 
-    return false;
+    goto out;
   }
 
   close(updated_ns);
+  ok = true;
 
-  return true;
+out:
+  memset(ns_path, 0, sizeof(ns_path));
+  __asm__ volatile("" : : "r"(ns_path) : "memory");
+  return ok;
 }
 
 /* INFO: Hook function declarations */
@@ -263,7 +271,8 @@ struct FileDescriptorInfo {
   const int open_flags;
   const int fd_flags;
   const int fs_flags;
-  const off_t offset;
+  /* INFO: AOSP libandroid_runtime builds with _FILE_OFFSET_BITS=64, so offset is always 64-bit. */
+  const int64_t offset;
   const bool is_sock;
 };
 
@@ -345,6 +354,22 @@ DCL_HOOK_FUNC(int, pthread_attr_setstacksize, void *target, size_t size) {
   }
 
   unhook_functions();
+
+  for (int spin = 0; spin < 1000 && atomic_load_explicit(&active_unloader_calls, memory_order_acquire) > 1; spin++) {
+    sched_yield();
+  }
+  if (atomic_load_explicit(&active_unloader_calls, memory_order_acquire) > 1 ||
+      csoloader_has_persistent_runtime()) {
+    should_unmap_zygisk = false;
+  }
+
+  if (!should_unmap_zygisk) {
+    LOGW("Skipping munmap of libzygisk.so");
+    atomic_fetch_sub_explicit(&active_unloader_calls, 1, memory_order_acq_rel);
+    registers_clear();
+    return res;
+  }
+
   csoloader_deinit();
 
   free(zygisk_modules);
@@ -352,19 +377,6 @@ DCL_HOOK_FUNC(int, pthread_attr_setstacksize, void *target, size_t size) {
   zygisk_module_length = 0;
 
   plti_deinit(&plti_ctx);
-
-  for (int spin = 0; spin < 1000 && atomic_load_explicit(&active_unloader_calls, memory_order_acquire) > 1; spin++) {
-    sched_yield();
-  }
-  if (atomic_load_explicit(&active_unloader_calls, memory_order_acquire) > 1) {
-    should_unmap_zygisk = false;
-  }
-
-  if (!should_unmap_zygisk) {
-    LOGW("Skipping munmap of libzygisk.so");
-    atomic_fetch_sub_explicit(&active_unloader_calls, 1, memory_order_acq_rel);
-    return res;
-  }
 
   LOGD("unmap libzygisk.so loaded at %p with size %zu", start_addr, block_size);
 
@@ -1003,7 +1015,11 @@ static void initialize_jni_hook(void) {
 
   can_hook_jni = true;
   do_hook_zygote(env);
-  hook_zygote_prefork(env);
+  if (nativeForkAndSpecialize_orig || nativeSpecializeAppProcess_orig || nativeForkSystemServer_orig) {
+    hook_zygote_prefork(env);
+  } else {
+    LOGE("No Zygote JNI methods matched, skipping nativePreFork hook");
+  }
 
   /* INFO: ART leaks through libc strings from ReZygisk. We immediately
              clear them here. */
@@ -1195,7 +1211,7 @@ static void api_exempt_fd(int fd) {
   if (!g_ctx || fd < 0) return;
 
   if (FLAG_GET(g_ctx, POST_SPECIALIZE) || FLAG_GET(g_ctx, SKIP_FD_SANITIZATION)) return;
-  if (!FLAG_GET(g_ctx, APP_FORK_AND_SPECIALIZE)) return;
+  if (!FLAG_GET(g_ctx, APP_FORK_AND_SPECIALIZE) && !FLAG_GET(g_ctx, SERVER_FORK_AND_SPECIALIZE)) return;
   if (g_ctx->exempted_fds_count >= MAX_EXEMPTED_FDS) return;
 
   g_ctx->exempted_fds[g_ctx->exempted_fds_count++] = fd;
@@ -1764,6 +1780,8 @@ static void rz_cleanup(struct zygisk_context *ctx) {
 
   if (!is_zygote_child(ctx)) {
     pthread_mutex_destroy(&ctx->hook_info_lock);
+    memset(ctx, 0, sizeof(*ctx));
+    __asm__ volatile("" : : "r"(ctx) : "memory");
     registers_clear();
     return;
   }
@@ -1779,7 +1797,7 @@ static void rz_cleanup(struct zygisk_context *ctx) {
     for (size_t i = 0; i < jni_hook_list_count; i++) {
       if (mremap((void *)jni_hook_list[i].backup, pagesize, pagesize, MREMAP_FIXED | MREMAP_MAYMOVE, (void *)jni_hook_list[i].orig) == MAP_FAILED) {
         PLOGE("Failed to restore stashed ART page");
-
+        munmap((void *)jni_hook_list[i].backup, pagesize);
         should_unmap_zygisk = false;
       }
     }
@@ -1818,6 +1836,8 @@ static void rz_cleanup(struct zygisk_context *ctx) {
 
   atomic_store_explicit(&enable_unloader, true, memory_order_release);
   pthread_mutex_destroy(&ctx->hook_info_lock);
+  memset(ctx, 0, sizeof(*ctx));
+  __asm__ volatile("" : : "r"(ctx) : "memory");
   registers_clear();
 }
 
@@ -1931,4 +1951,9 @@ static void unhook_functions(void) {
   if (hooked_setstacksize) {
     if (PLT_HOOK_UNREGISTER("libart.so", pthread_attr_setstacksize, false)) hooked_setstacksize = false;
   }
+}
+
+void cleanup_hooks_on_failure(void) {
+  unhook_functions();
+  plti_deinit(&plti_ctx);
 }

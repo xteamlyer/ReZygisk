@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 
 #include <linux/limits.h>
@@ -153,6 +154,45 @@ static int create_daemon_socket(void) {
   return fd;
 }
 
+static void set_socket_timeout(int fd, time_t sec) {
+  struct timeval tv = {
+    .tv_sec = sec,
+    .tv_usec = 0
+  };
+  (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+}
+
+static void send_daemon_info(struct root_impl impl, const struct Context *context) {
+  size_t info_len = sizeof(struct rzd_info_payload);
+  for (size_t i = 0; i < context->len; i++) {
+    info_len += strlen(context->modules[i].name) + 1;
+  }
+
+  struct rzd_msg_header *message = calloc(1, sizeof(struct rzd_msg_header) + info_len);
+  if (message == NULL) {
+    LOGE("Failed allocating info message: %s", strerror(errno));
+    return;
+  }
+
+  message->cmd = DAEMON_SET_INFO;
+  message->len = (uint32_t)info_len;
+
+  struct rzd_info_payload *info = (void *)message->data;
+  stringify_root_impl_name(impl, info->impl);
+  info->modules_count = (uint32_t)context->len;
+
+  char *raw_payload = info->data;
+  for (size_t i = 0; i < context->len; i++) {
+    size_t module_name_len = strlen(context->modules[i].name);
+    memcpy(raw_payload, context->modules[i].name, module_name_len + 1);
+    raw_payload += module_name_len + 1;
+  }
+
+  unix_datagram_sendto(CONTROLLER_SOCKET, message, sizeof(struct rzd_msg_header) + info_len);
+  free(message);
+}
+
 static int spawn_companion(char *restrict argv[], char *restrict name, int lib_fd) {
   int sockets[2];
   if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) == -1) {
@@ -190,6 +230,8 @@ static int spawn_companion(char *restrict argv[], char *restrict name, int lib_f
       return -1;
     }
 
+    set_socket_timeout(daemon_fd, 5);
+
     if (write_string(daemon_fd, name) == -1) {
       LOGE("Failed writing module name.");
 
@@ -222,7 +264,10 @@ static int spawn_companion(char *restrict argv[], char *restrict name, int lib_f
 
         return -2;
       }
-      case 1: { return daemon_fd; }
+      case 1: {
+        set_socket_timeout(daemon_fd, 0);
+        return daemon_fd;
+      }
       default: {
         close(daemon_fd);
 
@@ -328,38 +373,7 @@ int zygiskd_start(char *restrict argv[]) {
     exit(EXIT_FAILURE);
   } else {
     load_modules(&context);
-
-    size_t info_len = sizeof(struct rzd_info_payload);
-    for (size_t i = 0; i < context.len; i++) {
-      info_len += strlen(context.modules[i].name) + 1;
-    }
-
-    struct rzd_msg_header *message = calloc(1, sizeof(struct rzd_msg_header) + info_len);
-    if (message == NULL) {
-      LOGE("Failed allocating info message: %s", strerror(errno));
-
-      free_modules(&context);
-      root_impl_cleanup();
-
-      return 1;
-    }
-
-    message->cmd = DAEMON_SET_INFO;
-    message->len = (uint32_t)info_len;
-
-    struct rzd_info_payload *info = (void *)message->data;
-    stringify_root_impl_name(impl, info->impl);
-    info->modules_count = (uint32_t)context.len;
-
-    char *raw_payload = info->data;
-    for (size_t i = 0; i < context.len; i++) {
-      size_t module_name_len = strlen(context.modules[i].name);
-      memcpy(raw_payload, context.modules[i].name, module_name_len + 1);
-      raw_payload += module_name_len + 1;
-    }
-
-    unix_datagram_sendto(CONTROLLER_SOCKET, message, sizeof(struct rzd_msg_header) + info_len);
-    free(message);
+    send_daemon_info(impl, &context);
 
     LOGI("Sent root implementation and modules information to controller socket");
   }
@@ -375,6 +389,8 @@ int zygiskd_start(char *restrict argv[]) {
     return 1;
   }
 
+  root_impl_configure_umount();
+
   struct sigaction sa = { .sa_handler = SIG_IGN };
   sigaction(SIGPIPE, &sa, NULL);
 
@@ -382,12 +398,31 @@ int zygiskd_start(char *restrict argv[]) {
   while (1) {
     int client_fd = accept4(socket_fd, NULL, NULL, SOCK_CLOEXEC);
     if (client_fd == -1) {
-      if (errno == EINTR) continue;
+      if (errno == EINTR || errno == ECONNABORTED || errno == EAGAIN ||
+          errno == EWOULDBLOCK || errno == EPROTO || errno == ENOBUFS || errno == ENOMEM) {
+        continue;
+      }
+      if (errno == EMFILE || errno == ENFILE) {
+        LOGE("accept resource limit: %s", strerror(errno));
+        usleep(10000);
+        continue;
+      }
 
       LOGE("accept: %s", strerror(errno));
 
       break;
     }
+
+    struct ucred cred = { .pid = -1, .uid = (uid_t)-1, .gid = (gid_t)-1 };
+    socklen_t cred_len = sizeof(cred);
+    if (getsockopt(client_fd, SOL_SOCKET, SO_PEERCRED, &cred, &cred_len) == -1 ||
+        cred_len != sizeof(cred) || cred.uid != 0) {
+      LOGW("Rejected unauthorized client uid=%u pid=%d", (unsigned)cred.uid, (int)cred.pid);
+      close(client_fd);
+      continue;
+    }
+
+    set_socket_timeout(client_fd, 5);
 
     uint8_t action8 = 0;
     ssize_t len = read_uint8_t(client_fd, &action8);
@@ -593,6 +628,8 @@ int zygiskd_start(char *restrict argv[]) {
         ssize_t ret = read_uint32_t(client_fd, (uint32_t *)&pid);
         ASSURE_SIZE_READ("UpdateMountNamespace", "pid", ret, sizeof(pid), break);
 
+        if (cred.pid > 0) pid = cred.pid;
+
         uint8_t mns_state = 0;
         ret = read_uint8_t(client_fd, &mns_state);
         ASSURE_SIZE_READ("UpdateMountNamespace", "mns_state", ret, sizeof(mns_state), break);
@@ -659,6 +696,8 @@ int zygiskd_start(char *restrict argv[]) {
         ret = write_uint8_t(client_fd, 1);
         ASSURE_SIZE_WRITE("RemoveModule", "response", ret, sizeof(uint8_t), break);
 
+        send_daemon_info(impl, &context);
+
         break;
       }
     }
@@ -667,6 +706,7 @@ int zygiskd_start(char *restrict argv[]) {
   }
 
   close(socket_fd);
+  unlink(PATH_CP_NAME);
   reset_mns_fds();
   free_modules(&context);
   root_impl_cleanup();

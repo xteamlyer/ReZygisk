@@ -110,6 +110,10 @@ void csoloader_deinit(void) {
   linker_deinit();
 }
 
+bool csoloader_has_persistent_runtime(void) {
+  return linker_has_persistent_runtime();
+}
+
 #ifdef STANDALONE_TEST
   int main(int argc, char **argv, char **envp) {
     g_argc = argc;

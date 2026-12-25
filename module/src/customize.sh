@@ -212,9 +212,10 @@ if [ "$SUPPORTS_64BIT" = true ]; then
 fi
 
 extract "$ZIPFILE" 'rezygisk.sh' "$TMPDIR"
-mkdir -p /data/adb/service.d
-mv "$TMPDIR/rezygisk.sh" "/data/adb/service.d/rezygisk.sh"
-chmod +x "/data/adb/service.d/rezygisk.sh"
+mkdir -p /data/adb/post-fs-data.d
+mv "$TMPDIR/rezygisk.sh" "/data/adb/post-fs-data.d/rezygisk.sh"
+chmod 700 "/data/adb/post-fs-data.d/rezygisk.sh"
+rm -f "/data/adb/service.d/rezygisk.sh"
 
 # If Huawei's Maple is enabled, system_server is created with a special way which is out of Zygisk's control
 HUAWEI_MAPLE_ENABLED=$(grep_prop ro.maple.enable)

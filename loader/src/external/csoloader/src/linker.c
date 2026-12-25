@@ -112,19 +112,25 @@
 
 static size_t system_page_size;
 
-#define MAX_ACTIVE_LINKERS 16
-static struct linker *g_active_linkers[MAX_ACTIVE_LINKERS];
+#ifdef CSOLOADER_MAKE_LINKER_HOOKS
+static struct linker **g_active_linkers = NULL;
 static int g_active_linker_count = 0;
+static int g_active_linker_cap = 0;
 
 static void _linker_register(struct linker *linker) {
   for (int i = 0; i < g_active_linker_count; i++) {
     if (g_active_linkers[i] == linker) return;
   }
 
-  if (g_active_linker_count >= MAX_ACTIVE_LINKERS) {
-    LOGF("Maximum active linker count (%d) exceeded", MAX_ACTIVE_LINKERS);
-
-    return;
+  if (g_active_linker_count >= g_active_linker_cap) {
+    int new_cap = g_active_linker_cap ? g_active_linker_cap * 2 : 16;
+    struct linker **new_arr = realloc(g_active_linkers, (size_t)new_cap * sizeof(struct linker *));
+    if (!new_arr) {
+      LOGE("Failed to grow active linker table");
+      return;
+    }
+    g_active_linkers = new_arr;
+    g_active_linker_cap = new_cap;
   }
 
   g_active_linkers[g_active_linker_count++] = linker;
@@ -140,6 +146,10 @@ static void _linker_unregister(struct linker *linker) {
     return;
   }
 }
+#else
+static void _linker_register(struct linker *linker) { (void)linker; }
+static void _linker_unregister(struct linker *linker) { (void)linker; }
+#endif
 
 #ifdef CSOLOADER_MAKE_LINKER_HOOKS
   static struct linker *_linker_find_by_caller_address(void *caller_addr) {
@@ -207,6 +217,9 @@ static void _linker_call_constructors(struct csoloader_elf *img) {
     LOGD("Calling .init_array constructors for %s", img->elf);
 
     for (size_t i = 0; i < img->init_array_count; ++i) {
+      uintptr_t fn = (uintptr_t)img->init_array[i];
+      if (fn == 0 || fn == (uintptr_t)-1) continue;
+
       LOGD("Calling init_array[%zu] at %p", i, img->init_array[i]);
 
       img->init_array[i](g_argc, g_argv, g_envp);
@@ -219,6 +232,9 @@ static void _linker_call_destructors(struct csoloader_elf *img) {
     LOGD("Calling .fini_array destructors for %s", img->elf);
 
     for (size_t i = img->fini_array_count; i > 0; --i) {
+      uintptr_t fn = (uintptr_t)img->fini_array[i - 1];
+      if (fn == 0 || fn == (uintptr_t)-1) continue;
+
       LOGD("Calling fini_array[%zu] at %p", i - 1, img->fini_array[i - 1]);
 
       img->fini_array[i - 1]();
@@ -247,14 +263,12 @@ static int _linker_protect_gnu_relro(struct csoloader_elf *img) {
   for (int i = 0; i < img->header->e_phnum; i++) {
     if (phdr[i].p_type != PT_GNU_RELRO) continue;
 
-    /* AOSP comment: Tricky: what happens when the relro segment does not start
-                       or end at page boundaries? We're going to be over-protective
-                       here and put every page touched by the segment as read-only. */
+    /* INFO: On >4KB kernels, do not round RELRO end UP into adjacent writable .data pages. */
     ElfW(Addr) seg_page_start = _page_start(phdr[i].p_vaddr + load_bias);
-    ElfW(Addr) seg_page_end = _page_end(phdr[i].p_vaddr + phdr[i].p_memsz + load_bias);
+    ElfW(Addr) raw_end = phdr[i].p_vaddr + phdr[i].p_memsz + load_bias;
+    ElfW(Addr) seg_page_end = (system_page_size > 4096) ? _page_start(raw_end) : _page_end(raw_end);
+    if (seg_page_end <= seg_page_start) continue;
     size_t seg_size = seg_page_end - seg_page_start;
-
-    if (seg_size == 0) continue;
 
     int ret = mprotect((void *)seg_page_start, seg_size, PROT_READ);
     if (ret < 0) {
@@ -292,7 +306,10 @@ static bool _linker_find_library_path(const char *lib_name, char *full_path, siz
         "/apex/com.android.os.statsd/lib64/",
         "/apex/com.android.i18n/lib64/",
         "/apex/com.android.art/lib64/",
+        "/apex/com.android.conscrypt/lib64/",
         "/system/lib64/",
+        "/system_ext/lib64/",
+        "/product/lib64/",
         "/vendor/lib64/",
       #else
         "/lib64/",
@@ -308,7 +325,10 @@ static bool _linker_find_library_path(const char *lib_name, char *full_path, siz
         "/apex/com.android.os.statsd/lib/",
         "/apex/com.android.i18n/lib/",
         "/apex/com.android.art/lib/",
+        "/apex/com.android.conscrypt/lib/",
         "/system/lib/",
+        "/system_ext/lib/",
+        "/product/lib/",
         "/vendor/lib/",
       #else
         "/lib/",
@@ -443,6 +463,12 @@ static void _linker_run_dependency_destructors(struct loaded_dep *dep) {
   unregister_custom_library_for_backtrace(dep->img);
 }
 
+static bool g_persistent_runtime_active = false;
+
+bool linker_has_persistent_runtime(void) {
+  return g_persistent_runtime_active;
+}
+
 static void _linker_release_dependency(struct linker *linker, int index, bool unload) {
   struct loaded_dep *dep = &linker->dependencies[index];
   if (!dep->img) return;
@@ -450,7 +476,14 @@ static void _linker_release_dependency(struct linker *linker, int index, bool un
   void *dep_base = dep->img->base;
   size_t dep_map_size = dep->map_size;
 
-  _linker_unregister_tls_segment(dep);
+  bool dep_has_tls = (!unload && dep->is_manual_load &&
+                      (dep->img->tls_mod_id != 0 || dep->tls_indices.count > 0));
+  if (dep_has_tls) {
+    g_persistent_runtime_active = true;
+    memset(&dep->tls_indices, 0, sizeof(dep->tls_indices));
+  } else {
+    _linker_unregister_tls_segment(dep);
+  }
   csoloader_elf_destroy(dep->img);
   dep->img = NULL;
   dep->map_size = 0;
@@ -517,7 +550,15 @@ void linker_abandon(struct linker *linker) {
 
   _linker_unregister(linker);
 
-  _linker_unregister_tls_segment((struct loaded_dep *)linker);
+  bool main_has_tls = (linker->img && linker->img->tls_mod_id != 0) || linker->tls_indices.count > 0;
+  if (main_has_tls) {
+    /* INFO: Keep TLS slot & tls_index descriptors alive because the abandoned library
+               remains mapped and may invoke __tls_get_addr / dynamic_tls_resolver later. */
+    g_persistent_runtime_active = true;
+    memset(&linker->tls_indices, 0, sizeof(linker->tls_indices));
+  } else {
+    _linker_unregister_tls_segment((struct loaded_dep *)linker);
+  }
   csoloader_elf_destroy(linker->img);
   linker->img = NULL;
 
@@ -556,8 +597,8 @@ static int _linker_load_one_segment(int fd, ElfW(Phdr) *phdr, ElfW(Addr) bias, o
   ElfW(Addr) page_start = _page_start(seg_start);
   ElfW(Addr) page_end = _page_end(seg_end);
 
-  ElfW(Addr) file_page =_page_start(phdr->p_offset);
-  size_t file_len = _page_end(phdr->p_offset + phdr->p_filesz) - file_page;
+  ElfW(Addr) file_page = _page_start(phdr->p_offset);
+  size_t file_len = (phdr->p_filesz == 0) ? 0 : (_page_end(phdr->p_offset + phdr->p_filesz) - file_page);
 
   int prot = 0;
   if (phdr->p_flags & PF_R) prot |= PROT_READ;
@@ -590,9 +631,6 @@ static int _linker_load_one_segment(int fd, ElfW(Phdr) *phdr, ElfW(Addr) bias, o
 
       return -1;
     }
-
-    /* INFO: Clear the memory to avoid use of unitialized variables and garbage data. This is needed. */
-    memset(bss_addr, 0, bss_size);
   }
 
   /* INFO: This is needed to avoid access to uninitialized data */
@@ -883,6 +921,7 @@ static ElfW(Addr) handle_indirect_symbol(uintptr_t resolver_addr) {
 
 struct tls_module {
   size_t module_id;
+  size_t generation;
   size_t align;
   size_t memsz;
   size_t filesz;
@@ -894,8 +933,9 @@ struct tls_module {
 struct thread_tls {
   /* INFO: When this was last synced with global generation */
   size_t generation;
-  /* INFO: Per-module TLS block pointers */
+  /* INFO: Per-module TLS block pointers and slot generations */
   void *modules[MAX_TLS_MODULES];
+  size_t mod_gen[MAX_TLS_MODULES];
 };
 
 static struct tls_module g_tls_modules[MAX_TLS_MODULES];
@@ -933,10 +973,19 @@ static void _linker_alloc_tls_key_once(void) {
 
 static void *_linker_allocate_module_tls(struct tls_module *mod) {
   if (!mod || mod->module_id == 0 || mod->memsz == 0) return NULL;
+  if (mod->filesz > mod->memsz) {
+    LOGE("Invalid TLS segment for module %zu: filesz (%zu) > memsz (%zu)", mod->module_id, mod->filesz, mod->memsz);
+    return NULL;
+  }
 
   size_t align = mod->align;
   /* INFO: posix_memalign requires alignment >= sizeof(void *) and power of 2 */
   if (align < sizeof(void *)) align = sizeof(void *);
+  if ((align & (align - 1)) != 0) {
+    size_t p2 = sizeof(void *);
+    while (p2 < align && p2 <= (SIZE_MAX >> 1)) p2 <<= 1;
+    align = p2;
+  }
   if (system_page_size > 0 && align > system_page_size) align = system_page_size;
 
   void *block = NULL;
@@ -986,10 +1035,12 @@ static void _linker_sync_thread_tls(struct thread_tls *ttls) {
 
   for (size_t i = 1; i < MAX_TLS_MODULES; i++) {
     struct tls_module *mod = &g_tls_modules[i];
-    if (mod->module_id != 0 || !ttls->modules[i]) continue;
+    if (!ttls->modules[i]) continue;
+    if (mod->module_id != 0 && ttls->mod_gen[i] == mod->generation) continue;
 
     free(ttls->modules[i]);
     ttls->modules[i] = NULL;
+    ttls->mod_gen[i] = 0;
   }
 
   ttls->generation = current_gen;
@@ -1016,6 +1067,7 @@ static bool _linker_register_tls_segment(struct csoloader_elf *img) {
 
   struct tls_module *mod = &g_tls_modules[mod_id];
   mod->module_id  = mod_id;
+  mod->generation = ++g_tls_generation;
   mod->align      = img->tls_segment->p_align ? img->tls_segment->p_align : 1;
   mod->memsz      = img->tls_segment->p_memsz;
   mod->filesz     = img->tls_segment->p_filesz;
@@ -1023,7 +1075,6 @@ static bool _linker_register_tls_segment(struct csoloader_elf *img) {
   mod->owner      = img;
 
   img->tls_mod_id = mod_id;
-  g_tls_generation++;
 
   LOGD("Registered TLS module %zu for %s: memsz=%zu, filesz=%zu, align=%zu", mod_id, img->elf, mod->memsz, mod->filesz, mod->align);
 
@@ -1111,7 +1162,11 @@ void *__tls_get_addr(struct tls_index *ti) {
     return NULL;
   }
 
-  if (!ttls->modules[mod_id]) {
+  if (!ttls->modules[mod_id] || ttls->mod_gen[mod_id] != mod->generation) {
+    if (ttls->modules[mod_id]) {
+      free(ttls->modules[mod_id]);
+      ttls->modules[mod_id] = NULL;
+    }
     ttls->modules[mod_id] = _linker_allocate_module_tls(mod);
     if (!ttls->modules[mod_id]) {
       pthread_mutex_unlock(&g_tls_mutex);
@@ -1120,6 +1175,7 @@ void *__tls_get_addr(struct tls_index *ti) {
 
       return NULL;
     }
+    ttls->mod_gen[mod_id] = mod->generation;
   }
 
   pthread_mutex_unlock(&g_tls_mutex);
@@ -1140,10 +1196,14 @@ static inline ElfW(Addr) _linker_get_tpidr(void) {
     __asm__ volatile("mrc p15, 0, %0, c13, c0, 3" : "=r"(tpidr));
 
     return tpidr;
-  #elif defined(__i386__) || defined(__x86_64__)
-    /* INFO: x86 uses segment registers, but TLSDESC is not used on x86 */
-
-    return 0;
+  #elif defined(__x86_64__)
+    ElfW(Addr) tpidr;
+    __asm__ volatile("mov %%fs:0, %0" : "=r"(tpidr));
+    return tpidr;
+  #elif defined(__i386__)
+    ElfW(Addr) tpidr;
+    __asm__ volatile("mov %%gs:0, %0" : "=r"(tpidr));
+    return tpidr;
   #else
     return 0;
   #endif
@@ -1709,8 +1769,8 @@ static bool _linker_process_relocations(struct linker *linker, struct loaded_dep
     if (android_reloc) {
       LOGD("Processing Android %s relocations for %s", is_rela ? "RELA" : "REL", dep->img->elf);
 
-      if (memcmp(android_reloc, "APS2", 4) != 0) {
-        LOGE("Invalid Android %s magic in %s", is_rela ? "RELA" : "REL", dep->img->elf);
+      if (android_reloc_sz < 4 || memcmp(android_reloc, "APS2", 4) != 0) {
+        LOGE("Invalid Android %s magic or size in %s", is_rela ? "RELA" : "REL", dep->img->elf);
 
         return false;
       }
@@ -1765,8 +1825,10 @@ static bool _linker_process_relocations(struct linker *linker, struct loaded_dep
             unified_r.r_addend = 0;
           }
         } else {
-          if (group_flags & RELOCATION_GROUP_HAS_ADDEND_FLAG)
-            LOGF("REL relocations should not have addends, but found one in group %llu", (unsigned long long)i);
+          if (group_flags & RELOCATION_GROUP_HAS_ADDEND_FLAG) {
+            LOGE("REL relocations should not have addends, but found one in group %llu", (unsigned long long)i);
+            return false;
+          }
         }
 
         for (size_t j = 0; j < group_size; ++j) {
@@ -1959,7 +2021,22 @@ bool linker_link(struct linker *linker) {
     }
 
     char lib_full_path[PATH_MAX];
-    if (!_linker_find_library_path(lib_name, lib_full_path, sizeof(lib_full_path))) {
+    lib_full_path[0] = '\0';
+
+    struct csoloader_elf *check_img = csoloader_elf_create(lib_name, NULL);
+    bool found_path = false;
+    if (check_img && check_img->base) {
+      snprintf(lib_full_path, sizeof(lib_full_path), "%s", check_img->elf ? check_img->elf : lib_name);
+      found_path = true;
+    } else {
+      if (check_img) {
+        csoloader_elf_destroy(check_img);
+        check_img = NULL;
+      }
+      found_path = _linker_find_library_path(lib_name, lib_full_path, sizeof(lib_full_path));
+    }
+
+    if (!found_path) {
       LOGW("Could not find required library: %s", lib_name);
 
       /* INFO: Rather than failing, just skip missing libraries.
@@ -1973,12 +2050,16 @@ bool linker_link(struct linker *linker) {
     if (_linker_is_library_loaded(linker, lib_full_path)) {
       LOGD("Library already loaded: %s", lib_full_path);
 
+      if (check_img) csoloader_elf_destroy(check_img);
+      memset(lib_full_path, 0, sizeof(lib_full_path));
       continue;
     }
 
     if (linker->dep_count >= MAX_DEPS) {
       LOGE("Maximum dependency count (%d) exceeded while loading: %s", MAX_DEPS, lib_full_path);
 
+      if (check_img) csoloader_elf_destroy(check_img);
+      memset(lib_full_path, 0, sizeof(lib_full_path));
       carray_destroy(loaded_libs);
 
       return false;
@@ -1986,7 +2067,6 @@ bool linker_link(struct linker *linker) {
 
     struct loaded_dep *current_dep = &linker->dependencies[linker->dep_count];
 
-    struct csoloader_elf *check_img = csoloader_elf_create(lib_name, NULL);
     if (check_img && check_img->base) {
       current_dep->img = check_img;
       current_dep->is_manual_load = false;
@@ -1995,7 +2075,7 @@ bool linker_link(struct linker *linker) {
       if (!base_addr) {
         LOGE("Failed to manually load library: %s", lib_full_path);
 
-        if (check_img) csoloader_elf_destroy(check_img);
+        memset(lib_full_path, 0, sizeof(lib_full_path));
         carray_destroy(loaded_libs);
 
         return false;
@@ -2009,16 +2089,17 @@ bool linker_link(struct linker *linker) {
           munmap(base_addr, current_dep->map_size);
           current_dep->map_size = 0;
         }
-        if (check_img) csoloader_elf_destroy(check_img);
+        memset(lib_full_path, 0, sizeof(lib_full_path));
         carray_destroy(loaded_libs);
 
         return false;
       }
 
       current_dep->is_manual_load = true;
-
-      csoloader_elf_destroy(check_img);
     }
+
+    memset(lib_full_path, 0, sizeof(lib_full_path));
+    __asm__ volatile("" : : "r"(lib_full_path) : "memory");
 
     if (!current_dep->img) {
       LOGE("Failed to create ELF image for: %s", lib_full_path);
@@ -2085,21 +2166,37 @@ bool linker_link(struct linker *linker) {
   }
 
   LOGD("Bumping TLS generation for all threads");
+  pthread_mutex_lock(&g_tls_mutex);
   g_tls_generation++;
+  pthread_mutex_unlock(&g_tls_mutex);
 
-  LOGD("Making memory writable for relocations");
+  LOGD("Making memory writable for relocations (only when DT_TEXTREL is present)");
   for (int i = -1; i < linker->dep_count; i++) {
     struct csoloader_elf *img = i == -1 ? linker->img : linker->dependencies[i].img;
     if (i >= 0 && !linker->dependencies[i].is_manual_load) continue;
 
+    bool has_textrel = false;
     ElfW(Phdr) *phdr = (ElfW(Phdr) *)((uintptr_t)img->header + img->header->e_phoff);
+    for (int j = 0; j < img->header->e_phnum; j++) {
+      if (phdr[j].p_type != PT_DYNAMIC) continue;
+      ElfW(Dyn) *dyn = (ElfW(Dyn) *)((uintptr_t)img->base + phdr[j].p_vaddr - img->bias);
+      for (ElfW(Dyn) *d = dyn; d->d_tag != DT_NULL; ++d) {
+        if (d->d_tag == DT_TEXTREL || (d->d_tag == DT_FLAGS && (d->d_un.d_val & DF_TEXTREL))) {
+          has_textrel = true;
+          break;
+        }
+      }
+      break;
+    }
+    if (!has_textrel) continue;
+
     for (int j = 0; j < img->header->e_phnum; j++) {
       if (phdr[j].p_type != PT_LOAD || (phdr[j].p_flags & PF_W)) continue;
 
       void *page_start = (void *)_page_start((uintptr_t)img->base + phdr[j].p_vaddr - img->bias);
       size_t page_len = _page_end(phdr[j].p_vaddr + phdr[j].p_memsz) - _page_start(phdr[j].p_vaddr);
 
-      if (mprotect(page_start, page_len, PROT_READ | PROT_WRITE | (phdr[j].p_flags & PF_X ? PROT_EXEC : 0)) != 0)
+      if (mprotect(page_start, page_len, PROT_READ | PROT_WRITE) != 0)
         LOGW("mprotect failed for make segment %d in %s writable: %s", j, img->elf, strerror(errno));
     }
   }

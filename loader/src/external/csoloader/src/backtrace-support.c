@@ -410,7 +410,7 @@ bool unregister_custom_library_for_backtrace(struct csoloader_elf *img) {
     if (!g_custom_libs[i].in_use || g_custom_libs[i].img != img) continue;
 
     if (g_custom_libs[i].eh_frame_registered) {
-      __deregister_frame(g_custom_libs[i].eh_frame_registered);
+      if (__deregister_frame) __deregister_frame(g_custom_libs[i].eh_frame_registered);
 
       LOGD("Deregistered .eh_frame for %s", img->elf);
 
@@ -449,25 +449,30 @@ void register_eh_frame_for_library(struct csoloader_elf *img) {
 
     LOGD("Registering .eh_frame at %p (size ~%zu) for %s", eh_frame_ptr, eh_frame_size, img->elf);
 
-    if (__register_frame) {
-      __register_frame(eh_frame_ptr);
-      LOGD("Registered .eh_frame at %p (size ~%zu) for %s", eh_frame_ptr, eh_frame_size, img->elf);
-    } else {
+    if (!__register_frame) {
       LOGW("__register_frame not available; skipping .eh_frame registration for %s", img->elf);
       return;
     }
 
-    /* INFO: Store for deregistration */
+    /* INFO: Verify a tracking slot exists before registering so .eh_frame cannot leak. */
     pthread_mutex_lock(&g_custom_libs_mutex);
+    int slot = -1;
     for (int i = 0; i < MAX_CUSTOM_LIBS; i++) {
-      if (!g_custom_libs[i].in_use || g_custom_libs[i].img != img) continue;
-
-      g_custom_libs[i].eh_frame_registered = eh_frame_ptr;
-
-      break;
+      if (g_custom_libs[i].in_use && g_custom_libs[i].img == img) {
+        slot = i;
+        break;
+      }
+    }
+    if (slot == -1) {
+      pthread_mutex_unlock(&g_custom_libs_mutex);
+      LOGW("No tracking slot for %s; skipping .eh_frame registration", img->elf);
+      return;
     }
 
+    __register_frame(eh_frame_ptr);
+    g_custom_libs[slot].eh_frame_registered = eh_frame_ptr;
     pthread_mutex_unlock(&g_custom_libs_mutex);
+    LOGD("Registered .eh_frame at %p (size ~%zu) for %s", eh_frame_ptr, eh_frame_size, img->elf);
   #endif
 }
 
@@ -481,7 +486,7 @@ void unregister_eh_frame_for_library(struct csoloader_elf *img) {
     for (int i = 0; i < MAX_CUSTOM_LIBS; i++) {
       if (!g_custom_libs[i].in_use || g_custom_libs[i].img != img || !g_custom_libs[i].eh_frame_registered) continue;
 
-      __deregister_frame(g_custom_libs[i].eh_frame_registered);
+      if (__deregister_frame) __deregister_frame(g_custom_libs[i].eh_frame_registered);
       g_custom_libs[i].eh_frame_registered = NULL;
 
       LOGD("Deregistered .eh_frame for %s", img->elf);

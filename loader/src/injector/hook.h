@@ -10,5 +10,6 @@ extern dev_t self_dev;
 extern ino_t self_ino;
 
 void hook_functions(void);
+void cleanup_hooks_on_failure(void);
 
 #endif /* ZYGISK_H */

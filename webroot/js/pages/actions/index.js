@@ -26,11 +26,11 @@ async function _updateDynamicElement() {
   if (!monitor_status || !strings || monitorState == null) return;
 
   switch (monitorState) {
-    case '0': monitor_status.innerHTML = strings.monitor.status.tracing; break;
-    case '1': monitor_status.innerHTML = strings.monitor.status.stopping; break;
-    case '2': monitor_status.innerHTML = strings.monitor.status.stopped; break;
-    case '3': monitor_status.innerHTML = strings.monitor.status.exiting; break;
-    default: monitor_status.innerHTML = strings.monitor.status.unknown;
+    case '0': monitor_status.textContent = strings.monitor.status.tracing; break;
+    case '1': monitor_status.textContent = strings.monitor.status.stopping; break;
+    case '2': monitor_status.textContent = strings.monitor.status.stopped; break;
+    case '3': monitor_status.textContent = strings.monitor.status.exiting; break;
+    default: monitor_status.textContent = strings.monitor.status.unknown;
   }
 }
 
@@ -54,28 +54,35 @@ export async function load() {
   const strings = await getStrings('actions')
   if (!strings || !monitor_status) return
 
-  const runCtl = (cmd) => exec(`if [ -x /data/adb/modules/rezygisk/bin/zygisk-ptrace64 ]; then /data/adb/modules/rezygisk/bin/zygisk-ptrace64 ctl ${cmd}; else /data/adb/modules/rezygisk/bin/zygisk-ptrace32 ctl ${cmd}; fi`)
+  await _updateDynamicElement()
+
+  const runCtl = async (cmd, nextStatus) => {
+    const res = await exec(`if [ -x /data/adb/modules/rezygisk/bin/zygisk-ptrace64 ]; then /data/adb/modules/rezygisk/bin/zygisk-ptrace64 ctl ${cmd}; else /data/adb/modules/rezygisk/bin/zygisk-ptrace32 ctl ${cmd}; fi`)
+    if (!res || res.errno !== 0) {
+      toast(`Failed to send ${cmd} command`)
+      await _updateDynamicElement()
+      return
+    }
+    monitor_status.textContent = nextStatus
+  }
 
   if (monitor_start) {
-    monitor_start.onclick = () => {
-      if (![ strings.monitor.status.tracing, strings.monitor.status.stopping, strings.monitor.status.stopped ].includes(monitor_status.innerHTML)) return;
-      monitor_status.innerHTML = strings.monitor.status.tracing
-      runCtl('start')
+    monitor_start.onclick = async () => {
+      if (![ strings.monitor.status.tracing, strings.monitor.status.stopping, strings.monitor.status.stopped ].includes(monitor_status.textContent)) return;
+      await runCtl('start', strings.monitor.status.tracing)
     }
   }
 
   if (monitor_stop) {
-    monitor_stop.onclick = () => {
-      monitor_status.innerHTML = strings.monitor.status.exiting
-      runCtl('exit')
+    monitor_stop.onclick = async () => {
+      await runCtl('exit', strings.monitor.status.exiting)
     }
   }
 
   if (monitor_pause) {
-    monitor_pause.onclick = () => {
-      if (![ strings.monitor.status.tracing, strings.monitor.status.stopping, strings.monitor.status.stopped ].includes(monitor_status.innerHTML)) return;
-      monitor_status.innerHTML = strings.monitor.status.stopped
-      runCtl('stop')
+    monitor_pause.onclick = async () => {
+      if (![ strings.monitor.status.tracing, strings.monitor.status.stopping, strings.monitor.status.stopped ].includes(monitor_status.textContent)) return;
+      await runCtl('stop', strings.monitor.status.stopped)
     }
   }
 

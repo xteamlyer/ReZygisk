@@ -305,9 +305,12 @@ bool elfutil_get_addr_protection(const struct elf_image *elf, uintptr_t addr, in
     const ElfW(Phdr) *ph = &elf->program_header_[i];
     if (ph->p_type != PT_GNU_RELRO || ph->p_memsz == 0) continue;
 
-    /* INFO: Bionic rounds PT_GNU_RELRO to page boundaries when mprotecting to PROT_READ. */
+    /* INFO: On >4KB kernels, do not round RELRO end UP into adjacent writable .data pages. */
     uint64_t relro_start = ((uint64_t)elf->bias_addr_ + (uint64_t)ph->p_vaddr) & ~(page_size - 1);
-    uint64_t relro_end = ((uint64_t)elf->bias_addr_ + (uint64_t)ph->p_vaddr + (uint64_t)ph->p_memsz + page_size - 1) & ~(page_size - 1);
+    uint64_t raw_end = (uint64_t)elf->bias_addr_ + (uint64_t)ph->p_vaddr + (uint64_t)ph->p_memsz;
+    uint64_t relro_end = (page_size > 4096)
+      ? (raw_end & ~(page_size - 1))
+      : ((raw_end + page_size - 1) & ~(page_size - 1));
     if (relro_end <= relro_start || target < relro_start || target >= relro_end) continue;
 
     prot &= ~PROT_WRITE;
@@ -353,6 +356,7 @@ static bool elfutil_unpack_android_relocs(const struct elf_image *elf, struct an
     return false;
   }
   ElfW(Addr) current_offset = (ElfW(Addr))init_offset_s;
+  int64_t r_addend = 0;
 
   for (uint64_t i = 0; i < num_relocs; ) {
     int64_t group_size_s = 0;
@@ -383,7 +387,6 @@ static bool elfutil_unpack_android_relocs(const struct elf_image *elf, struct an
 
     uint32_t sym_idx = 0;
     uint32_t type = 0;
-    int64_t r_addend = 0;
 
     if (group_flags & RELOCATION_GROUPED_BY_INFO_FLAG) {
       int64_t r_info_s = 0;
@@ -479,7 +482,7 @@ static uint32_t elfutil_gnu_lookup(const struct elf_image *elf, const char *name
   static uint32_t initial_hash = 5381;
   static uint32_t hash_shift = 5;
 
-  if (!elf->bucket_ || !elf->bucket_count_ || !elf->bloom_ || !elf->bloom_size_) return 0;
+  if (!elf->bucket_ || !elf->bucket_count_ || !elf->bloom_ || !elf->bloom_size_ || !elf->dyn_str_ || !elf->dyn_sym_) return 0;
 
   uint32_t hash = initial_hash;
   for (int i = 0; name[i]; i++) {
@@ -517,7 +520,7 @@ static uint32_t elfutil_elf_lookup(const struct elf_image *elf, const char *name
   uint32_t hash = 0;
   uint32_t tmp;
 
-  if (!elf->bucket_ || !elf->bucket_count_ || elf->bloom_) return 0;
+  if (!elf->bucket_ || !elf->bucket_count_ || elf->bloom_ || !elf->dyn_str_ || !elf->dyn_sym_) return 0;
 
   for (int i = 0; name[i]; i++) {
     hash = (hash << 4) + (unsigned char)name[i];
@@ -538,7 +541,7 @@ static uint32_t elfutil_elf_lookup(const struct elf_image *elf, const char *name
 }
 
 static uint32_t elfutil_linear_lookup(const struct elf_image *elf, const char *name) {
-  if (!elf->dyn_sym_ || !elf->sym_offset_) return 0;
+  if (!elf->dyn_sym_ || !elf->dyn_str_ || !elf->sym_offset_) return 0;
 
   for (uint32_t idx = 0; idx < elf->sym_offset_; idx++) {
     ElfW(Sym) *sym = elf->dyn_sym_ + idx;
@@ -674,20 +677,26 @@ bool elfutil_get_vma_boundaries(const struct elf_image *elf, uintptr_t addr, uin
   if (!elf || !elf->header_ || !elf->program_header_ || elf->header_->e_phnum == 0) return false;
 
   uintptr_t target = addr;
-  size_t page_size = getpagesize();
+  size_t page_size = (size_t)getpagesize();
   for (size_t i = 0; i < elf->header_->e_phnum; i++) {
     const ElfW(Phdr) *ph = &elf->program_header_[i];
-    if ((ph->p_type != PT_GNU_RELRO && ph->p_type != PT_LOAD) || ph->p_memsz == 0) continue;
+    if (ph->p_type != PT_GNU_RELRO || ph->p_memsz == 0) continue;
 
+    /* INFO: Only stash file-backed RELRO pages (single VMA) and avoid rounding into .data on >4KB pages. */
+    size_t span = ph->p_filesz < ph->p_memsz ? ph->p_filesz : ph->p_memsz;
+    if (span == 0) continue;
     uintptr_t s = ((uintptr_t)elf->bias_addr_ + ph->p_vaddr) & ~(page_size - 1);
-    uintptr_t e = ((uintptr_t)elf->bias_addr_ + ph->p_vaddr + ph->p_memsz + page_size - 1) & ~(page_size - 1);
+    uintptr_t raw_e = (uintptr_t)elf->bias_addr_ + ph->p_vaddr + span;
+    uintptr_t e = (page_size > 4096)
+      ? (raw_e & ~(page_size - 1))
+      : ((raw_e + page_size - 1) & ~(page_size - 1));
 
-    if (target < s || target >= e) continue;
+    if (e <= s || target < s || target >= e) continue;
 
     if (vma_start) *vma_start = s;
     if (vma_len) *vma_len = e - s;
-    if (ph->p_type == PT_GNU_RELRO) break;
+    return true;
   }
 
-  return (vma_start && *vma_start != 0);
+  return false;
 }

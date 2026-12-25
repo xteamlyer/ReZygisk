@@ -8,6 +8,7 @@
 #include <poll.h>
 #include <sys/mount.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -113,6 +114,10 @@ int chcon(const char *restrict path, const char *context) {
   return lsetxattr(path, "security.selinux", context, strlen(context) + 1, 0);
 }
 
+static mode_t set_private_umask(void) {
+  return umask(0077);
+}
+
 int unix_listener_from_path(const char *restrict path) {
   if (remove(path) == -1 && errno != ENOENT) {
     LOGE("remove: %s", strerror(errno));
@@ -138,24 +143,33 @@ int unix_listener_from_path(const char *restrict path) {
     return -1;
   }
 
-  if (bind(socket_fd, (struct sockaddr *)&addr, sizeof(struct sockaddr_un)) == -1) {
-    LOGE("bind: %s", strerror(errno));
+  mode_t old_umask = set_private_umask();
+  int bind_ret = bind(socket_fd, (struct sockaddr *)&addr, sizeof(struct sockaddr_un));
+  int bind_errno = errno;
+  umask(old_umask);
+  if (bind_ret == -1) {
+    LOGE("bind: %s", strerror(bind_errno));
 
     close(socket_fd);
 
     return -1;
+  }
+
+  if (chmod(path, 0600) == -1) {
+    LOGW("chmod socket (non-fatal): %s", strerror(errno));
+  }
+
+  if (chcon(path, "u:object_r:sys_ipc_file:s0") == -1) {
+    LOGE("chcon socket failed: %s", strerror(errno));
   }
 
   if (listen(socket_fd, SOMAXCONN) == -1) {
     LOGE("listen: %s", strerror(errno));
 
     close(socket_fd);
+    remove(path);
 
     return -1;
-  }
-
-  if (chcon(path, "u:object_r:sys_ipc_file:s0") == -1) {
-    LOGW("chcon (non-fatal): %s", strerror(errno));
   }
 
   return socket_fd;
@@ -408,9 +422,13 @@ void stringify_root_impl_name(struct root_impl impl, char *restrict output) {
 }
 
 struct mountinfo {
+  unsigned int maj;
+  unsigned int min;
   char *root;
   char *target;
+  char *fs_type;
   char *source;
+  char *super_options;
 };
 
 struct mountinfos {
@@ -422,7 +440,9 @@ static void free_mounts(struct mountinfos *restrict mounts) {
   for (size_t i = 0; i < mounts->length; i++) {
     free(mounts->mounts[i].root);
     free(mounts->mounts[i].target);
+    free(mounts->mounts[i].fs_type);
     free(mounts->mounts[i].source);
+    free(mounts->mounts[i].super_options);
   }
 
   free(mounts->mounts);
@@ -431,7 +451,7 @@ static void free_mounts(struct mountinfos *restrict mounts) {
 }
 
 static char *unescape_mountinfo(const char *src, size_t len) {
-  char *out = malloc(len + 1);
+  char *out = calloc(1, len + 1);
   if (!out) return NULL;
 
   size_t w = 0;
@@ -473,27 +493,34 @@ static bool parse_mountinfo(const char *restrict pid, struct mountinfos *restric
   while (getline(&line, &line_cap, mountinfo) != -1) {
     int root_start = 0, root_end = 0;
     int target_start = 0, target_end = 0;
-    int source_start = 0, source_end = 0;
-    int end_pos = 0;
     unsigned int id = 0, parent = 0, maj = 0, min = 0;
 
     int matched = sscanf(line,
       "%u %u %u:%u "
       "%n%*s%n "
-      "%n%*s%n "
-      "%*s"
-      "%*[^-] - "
-      "%*s "
-      "%n%*s%n "
-      "%*s%n",
+      "%n%*s%n",
       &id, &parent, &maj, &min,
       &root_start, &root_end,
-      &target_start, &target_end,
-      &source_start, &source_end,
-      &end_pos);
+      &target_start, &target_end);
 
-    if (matched != 4 || end_pos == 0 ||
-        root_end < root_start || target_end < target_start || source_end < source_start) {
+    if (matched != 4 || root_end <= root_start || target_end <= target_start) {
+      continue;
+    }
+
+    const char *sep = strstr(line + target_end, " - ");
+    if (!sep) continue;
+
+    const char *post = sep + 3;
+    int fs_start = 0, fs_end = 0;
+    int source_start = 0, source_end = 0;
+    int opts_start = 0, opts_end = 0;
+
+    sscanf(post, "%n%*s%n %n%*s%n %n%*s%n",
+      &fs_start, &fs_end,
+      &source_start, &source_end,
+      &opts_start, &opts_end);
+
+    if (fs_end <= fs_start || source_end <= source_start || opts_end < opts_start) {
       continue;
     }
 
@@ -509,18 +536,31 @@ static bool parse_mountinfo(const char *restrict pid, struct mountinfos *restric
       cap = new_cap;
     }
 
+    mounts->mounts[i].maj = maj;
+    mounts->mounts[i].min = min;
+
     mounts->mounts[i].root = unescape_mountinfo(line + root_start, (size_t)(root_end - root_start));
     if (mounts->mounts[i].root == NULL) goto cleanup_mount_allocs;
 
     mounts->mounts[i].target = unescape_mountinfo(line + target_start, (size_t)(target_end - target_start));
     if (mounts->mounts[i].target == NULL) goto cleanup_root;
 
-    mounts->mounts[i].source = unescape_mountinfo(line + source_start, (size_t)(source_end - source_start));
-    if (mounts->mounts[i].source == NULL) goto cleanup_target;
+    mounts->mounts[i].fs_type = unescape_mountinfo(post + fs_start, (size_t)(fs_end - fs_start));
+    if (mounts->mounts[i].fs_type == NULL) goto cleanup_target;
+
+    mounts->mounts[i].source = unescape_mountinfo(post + source_start, (size_t)(source_end - source_start));
+    if (mounts->mounts[i].source == NULL) goto cleanup_fs_type;
+
+    mounts->mounts[i].super_options = unescape_mountinfo(post + opts_start, (size_t)(opts_end - opts_start));
+    if (mounts->mounts[i].super_options == NULL) goto cleanup_source;
 
     i++;
     continue;
 
+    cleanup_source:
+      free(mounts->mounts[i].source);
+    cleanup_fs_type:
+      free(mounts->mounts[i].fs_type);
     cleanup_target:
       free(mounts->mounts[i].target);
     cleanup_root:
@@ -543,6 +583,12 @@ static bool parse_mountinfo(const char *restrict pid, struct mountinfos *restric
   return true;
 }
 
+static bool path_matches_prefix(const char *path, const char *prefix) {
+  size_t len = strlen(prefix);
+  size_t plen = strlen(path);
+  return plen >= len && memcmp(path, prefix, len) == 0 && (plen == len || path[len] == '/');
+}
+
 static bool umount_root(void) {
   struct mountinfos mounts;
   if (!parse_mountinfo("self", &mounts)) {
@@ -553,18 +599,60 @@ static bool umount_root(void) {
 
   LOGI("[KSU] Unmounting root");
 
+  bool has_root_dev = false, has_data_dev = false, has_modules_dev = false;
+  unsigned int root_maj = 0, root_min = 0;
+  unsigned int data_maj = 0, data_min = 0;
+  unsigned int modules_maj = 0, modules_min = 0;
+
+  for (size_t i = 0; i < mounts.length; i++) {
+    const struct mountinfo *m = &mounts.mounts[i];
+    if (strcmp(m->target, "/") == 0) {
+      has_root_dev = true;
+      root_maj = m->maj;
+      root_min = m->min;
+    } else if (strcmp(m->target, "/data") == 0) {
+      has_data_dev = true;
+      data_maj = m->maj;
+      data_min = m->min;
+    } else if (strcmp(m->target, "/data/adb/modules") == 0) {
+      has_modules_dev = true;
+      modules_maj = m->maj;
+      modules_min = m->min;
+    }
+  }
+
+  if (has_modules_dev &&
+      ((has_root_dev && modules_maj == root_maj && modules_min == root_min) ||
+       (has_data_dev && modules_maj == data_maj && modules_min == data_min))) {
+    has_modules_dev = false;
+  }
+
   char **targets_to_unmount = NULL;
   size_t num_targets = 0;
 
   for (size_t i = 0; i < mounts.length; i++) {
-    struct mountinfo mount = mounts.mounts[i];
+    const struct mountinfo *mount = &mounts.mounts[i];
 
     bool should_unmount = false;
-    size_t modules_prefix_len = sizeof("/data/adb/modules") - 1;
-    if (strcmp(mount.source, "KSU") == 0) should_unmount = true;
-    else if (strncmp(mount.target, "/data/adb/modules", modules_prefix_len) == 0 &&
-             (mount.target[modules_prefix_len] == '\0' || mount.target[modules_prefix_len] == '/')) should_unmount = true;
-    else if (strncmp(mount.root, "/adb/modules/", sizeof("/adb/modules/") - 1) == 0) should_unmount = true;
+    if (strcmp(mount->source, "KSU") == 0) {
+      should_unmount = true;
+    } else if (path_matches_prefix(mount->target, "/data/adb/modules") ||
+               path_matches_prefix(mount->target, "/data/adb/modules_update") ||
+               path_matches_prefix(mount->target, "/data/adb/metamodule") ||
+               path_matches_prefix(mount->target, "/data/adb/ksu") ||
+               path_matches_prefix(mount->target, "/debug_ramdisk")) {
+      should_unmount = true;
+    } else if (strncmp(mount->root, "/adb/modules/", sizeof("/adb/modules/") - 1) == 0 ||
+               strncmp(mount->root, "/data/adb/modules/", sizeof("/data/adb/modules/") - 1) == 0) {
+      should_unmount = true;
+    } else if (has_modules_dev && mount->maj == modules_maj && mount->min == modules_min) {
+      should_unmount = true;
+    } else if ((strcmp(mount->fs_type, "overlay") == 0 || strcmp(mount->fs_type, "tmpfs") == 0) &&
+               (strstr(mount->super_options, "/data/adb/modules") != NULL ||
+                strstr(mount->super_options, "/data/adb/metamodule") != NULL ||
+                strstr(mount->super_options, "/adb/modules") != NULL)) {
+      should_unmount = true;
+    }
 
     if (!should_unmount) continue;
 
@@ -578,7 +666,7 @@ static bool umount_root(void) {
       return false;
     }
     targets_to_unmount = tmp_targets;
-    targets_to_unmount[num_targets++] = mount.target;
+    targets_to_unmount[num_targets++] = mount->target;
   }
 
   for (size_t i = num_targets; i > 0; i--) {
@@ -600,12 +688,41 @@ static bool umount_root(void) {
 
 static int clean_namespace_fd = -1;
 static int mounted_namespace_fd = -1;
+static uint64_t clean_namespace_mount_hash = 0;
+static bool clean_namespace_hash_valid = false;
+
+static bool hash_init_mountinfo(uint64_t *out_hash) {
+  int fd = open("/proc/1/mountinfo", O_RDONLY | O_CLOEXEC);
+  if (fd == -1) return false;
+
+  uint64_t h = 14695981039346656037ULL;
+  unsigned char buf[4096];
+  while (1) {
+    ssize_t n = read(fd, buf, sizeof(buf));
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      close(fd);
+      return false;
+    }
+    if (n == 0) break;
+    for (ssize_t i = 0; i < n; i++) {
+      h ^= (uint64_t)buf[i];
+      h *= 1099511628211ULL;
+    }
+  }
+
+  close(fd);
+  *out_hash = h;
+  return true;
+}
 
 void reset_mns_fds(void) {
   if (clean_namespace_fd != -1) {
     close(clean_namespace_fd);
     clean_namespace_fd = -1;
   }
+  clean_namespace_hash_valid = false;
+  clean_namespace_mount_hash = 0;
   if (mounted_namespace_fd != -1) {
     close(mounted_namespace_fd);
     mounted_namespace_fd = -1;
@@ -618,7 +735,20 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state) {
     return -1;
   }
 
-  if (mns_state == Clean && clean_namespace_fd != -1) return clean_namespace_fd;
+  uint64_t cur_mount_hash = 0;
+  bool have_mount_hash = false;
+  if (mns_state == Clean) {
+    have_mount_hash = hash_init_mountinfo(&cur_mount_hash);
+    if (clean_namespace_fd != -1) {
+      if (!have_mount_hash || (clean_namespace_hash_valid && cur_mount_hash == clean_namespace_mount_hash)) {
+        return clean_namespace_fd;
+      }
+      /* INFO: Rebuild cached clean namespace when init's mounts change (e.g. late service.sh mounts). */
+      close(clean_namespace_fd);
+      clean_namespace_fd = -1;
+      clean_namespace_hash_valid = false;
+    }
+  }
   if (mns_state == Mounted && mounted_namespace_fd != -1) return mounted_namespace_fd;
 
   if (mns_state == Mounted) {
@@ -790,6 +920,8 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state) {
   }
 
   clean_namespace_fd = ns_fd;
+  clean_namespace_mount_hash = cur_mount_hash;
+  clean_namespace_hash_valid = have_mount_hash;
 
   return ns_fd;
 

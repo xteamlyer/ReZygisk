@@ -141,7 +141,7 @@ def sign_misaki(module_dir: str, private_key_bytes: bytes, public_key_bytes: byt
   print("  Signed misaki.sig")
 
 def main():
-  if len(sys.argv) < 3:
+  if len(sys.argv) < 3 or (sys.argv[1] == "--no-sign" and len(sys.argv) != 3) or (sys.argv[1] != "--no-sign" and len(sys.argv) != 4):
     print("Usage: sign.py <module_dir> <private_key> <public_key>")
     print("       sign.py --no-sign <module_dir>")
 
@@ -172,6 +172,16 @@ def main():
     private_key_bytes = f.read()
   with open(public_key_path, 'rb') as f:
     public_key_bytes = f.read()
+
+  if len(private_key_bytes) != 32 or len(public_key_bytes) != 32:
+    print(f"Error: Ed25519 keys must be 32 raw bytes (got private={len(private_key_bytes)}, public={len(public_key_bytes)})")
+    sys.exit(1)
+
+  from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+  derived_pub = Ed25519PrivateKey.from_private_bytes(private_key_bytes).public_key().public_bytes_raw()
+  if derived_pub != public_key_bytes:
+    print("Error: public_key does not match private_key")
+    sys.exit(1)
 
   print("=== Guards the peace of Machikado ===")
 

@@ -22,7 +22,7 @@ async function _getReZygiskState() {
 async function _getModuleNames(modules) {
   const safeIdRe = /^[a-zA-Z0-9._-]+$/
   const fullCommand = modules.map((mod) => {
-    if (!safeIdRe.test(mod.id)) return `printf "\\n"`
+    if (!safeIdRe.test(mod.id) || mod.id === '.' || mod.id === '..' || mod.id.includes('..')) return `printf "\\n"`
     const propPath = `/data/adb/modules/${mod.id}/module.prop`
 
     return `n=$(/system/bin/grep -m1 '^name=' '${propPath}' 2>/dev/null | /system/bin/cut -d '=' -f 2- || true); printf '%s\\n' "$n"`

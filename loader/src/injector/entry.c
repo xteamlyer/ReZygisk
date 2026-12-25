@@ -37,6 +37,7 @@ void entry(void *addr, size_t size, int tango_flag, int clear_ptrace_msg) {
 
   if (!rezygiskd_zygote_injected()) {
     LOGE("ReZygiskd is not running");
+    cleanup_hooks_on_failure();
     registers_clear();
 
     return;
