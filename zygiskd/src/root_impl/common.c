@@ -71,6 +71,14 @@ uid_t uid_from_pkg(const char *restrict pkg) {
 
   closedir(dir);
 
+  if (!uid) {
+    char data_path[PATH_MAX];
+    int n = snprintf(data_path, sizeof(data_path), "/data/data/%s", pkg);
+    if (n > 0 && (size_t)n < sizeof(data_path) && stat(data_path, &st) == 0) {
+      uid = APP_ID(st.st_uid);
+    }
+  }
+
   return uid;
 }
 

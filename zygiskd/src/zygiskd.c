@@ -661,21 +661,6 @@ int zygiskd_start(char *restrict argv[]) {
 
         break;
       }
-      case IsRootOrManager: {
-        uint32_t uid = 0;
-        ssize_t ret = read_uint32_t(client_fd, &uid);
-        ASSURE_SIZE_READ("IsRootOrManager", "uid", ret, sizeof(uid), break);
-
-        uint8_t sensitive = 0;
-        if (APP_ID(uid) >= 10000u && (uid_is_manager(uid) || uid_granted_root(uid))) {
-          sensitive = 1;
-        }
-
-        ret = write_uint8_t(client_fd, sensitive);
-        ASSURE_SIZE_WRITE("IsRootOrManager", "sensitive", ret, sizeof(sensitive), break);
-
-        break;
-      }
     }
 
     close(client_fd);

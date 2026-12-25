@@ -111,12 +111,14 @@ void perform_ptrace_message_clear(void) {
     .filter = filter,
   };
 
-  if (prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog)) {
+  if (prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog) == 0) {
+    /* INFO: Triggers PTRACE_EVENT_SECCOMP to clear stale ptrace_message; harmless if not skipped */
+    syscall(__NR_getpid, args[0], args[1], args[2], args[3]);
+  } else {
     PLOGE("prctl(SECCOMP)");
-
-    return;
   }
 
-  /* INFO: Triggers PTRACE_EVENT_SECCOMP to clear stale ptrace_message; harmless if not skipped */
-  syscall(__NR_getpid, args[0], args[1], args[2], args[3]);
+  memset(args, 0, sizeof(args));
+  memset(filter, 0, sizeof(filter));
+  __asm__ volatile("" : : "r"(args), "r"(filter) : "memory");
 }

@@ -15,7 +15,7 @@
 
 #include "kernelsu.h"
 
-const char *ksu_manager_pkgs[] = {
+static const char *const ksu_manager_pkgs[] = {
   "me.weishu.kernelsu",
   "com.rifsxd.ksunext",
 };
@@ -228,6 +228,28 @@ bool ksu_uid_should_umount(uid_t uid) {
   return cmd.should_umount;
 }
 
+static uid_t ksu_fallback_manager_uid(void) {
+  struct timespec now = { 0 };
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  time_t ttl = cached_legacy_manager_uid ? 60 : 5;
+  if (!cached_legacy_manager_valid || (now.tv_sec - cached_legacy_manager_ts) >= ttl) {
+    size_t count = sizeof(ksu_manager_pkgs) / sizeof(ksu_manager_pkgs[0]);
+    uid_t found = 0;
+    if ((size_t)variant < count) {
+      found = uid_from_pkg(ksu_manager_pkgs[variant]);
+    }
+    for (size_t i = 0; !found && i < count; i++) {
+      if (i == (size_t)variant) continue;
+      found = uid_from_pkg(ksu_manager_pkgs[i]);
+    }
+    cached_legacy_manager_uid = found;
+    cached_legacy_manager_ts = now.tv_sec;
+    cached_legacy_manager_valid = true;
+  }
+
+  return cached_legacy_manager_uid;
+}
+
 bool ksu_uid_is_manager(uid_t uid) {
   /* INFO: If the manager UID is set, we can use it to check if the UID
              is the manager UID, which is more reliable than checking
@@ -246,37 +268,30 @@ bool ksu_uid_is_manager(uid_t uid) {
       }
     }
 
-    struct timespec now = { 0 };
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    if (!cached_legacy_manager_valid || (now.tv_sec - cached_legacy_manager_ts) >= 60) {
-      cached_legacy_manager_uid = uid_from_pkg(ksu_manager_pkgs[variant]);
-      cached_legacy_manager_ts = now.tv_sec;
-      cached_legacy_manager_valid = true;
-    }
-
-    if (!cached_legacy_manager_uid) {
-      LOGE("Failed to retrieve uid for %s", ksu_manager_pkgs[variant]);
+    uid_t fallback_uid = ksu_fallback_manager_uid();
+    if (!fallback_uid) {
+      LOGE("Failed to retrieve KSU manager uid");
 
       return false;
     }
 
-    return APP_ID(uid) == cached_legacy_manager_uid;
+    return APP_ID(uid) == fallback_uid;
   }
 
-  if (ksu_fd == -1) return false;
-
-  /* INFO: If it uses ioctl, it already has support to get manager UID operation */
-  struct ksu_get_manager_uid_cmd cmd = { 0 };
-  if (ioctl(ksu_fd, KSU_IOCTL_GET_MANAGER_UID, &cmd) == -1) {
-    LOGE("Failed to ioctl KSU_IOCTL_GET_MANAGER_UID: %s", strerror(errno));
-
-    return false;
+  if (ksu_fd != -1) {
+    /* INFO: If it uses ioctl, it already has support to get manager UID operation */
+    struct ksu_get_manager_uid_cmd cmd = { 0 };
+    if (ioctl(ksu_fd, KSU_IOCTL_GET_MANAGER_UID, &cmd) == 0 &&
+        cmd.uid != 0 && cmd.uid != (uint32_t)-1) {
+      /* INFO: KernelSU's IOCTL command already returns the app_id. */
+      return APP_ID(uid) == cmd.uid;
+    }
   }
 
-  if (cmd.uid == 0 || cmd.uid == (uint32_t)-1) return false;
+  uid_t fallback_uid = ksu_fallback_manager_uid();
+  if (!fallback_uid) return false;
 
-  /* INFO: KernelSU's IOCTL command already returns the app_id. */
-  return APP_ID(uid) == cmd.uid;
+  return APP_ID(uid) == fallback_uid;
 }
 
 void ksu_cleanup(void) {

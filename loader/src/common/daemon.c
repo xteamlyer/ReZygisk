@@ -373,20 +373,5 @@ bool rezygiskd_remove_module(size_t index) {
   return res == 1;
 }
 
-bool rezygiskd_is_root_or_manager(uid_t uid) {
-  int fd = rezygiskd_connect(1);
-  if (fd == -1) return false;
-
-  safe_write(write_uint8_t(fd, (uint8_t)IsRootOrManager), sizeof(uint8_t), "IsRootOrManager action", return false);
-  safe_write(write_uint32_t(fd, (uint32_t)uid), sizeof(uint32_t), "uid", return false);
-
-  uint8_t res = 0;
-  safe_read(read_uint8_t(fd, &res), sizeof(res), "is root or manager result", return false);
-
-  close(fd);
-
-  return res == 1;
-}
-
 #undef safe_read
 #undef safe_write

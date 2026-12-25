@@ -876,14 +876,23 @@ typedef jlong (*nativePreFork_fn)(JNIEnv *, jclass);
 
 static jlong nativePreFork_hook(JNIEnv *env, jclass clazz) {
   if (zygote_heap_dirty) {
-    zygote_heap_dirty = false;
-    if (system_gc_mid) {
+    bool scrubbed = false;
+    if (system_gc_mid && !(*env)->ExceptionCheck(env)) {
       jclass sys_cls = (*env)->FindClass(env, "java/lang/System");
       if (sys_cls) {
         (*env)->CallStaticVoidMethod(env, sys_cls, system_gc_mid);
         (*env)->DeleteLocalRef(env, sys_cls);
+        if (!(*env)->ExceptionCheck(env)) {
+          scrubbed = true;
+        } else {
+          (*env)->ExceptionClear(env);
+        }
+      } else if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
       }
-      if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    }
+    if (scrubbed || !system_gc_mid) {
+      zygote_heap_dirty = false;
     }
     registers_clear();
   }
@@ -1680,7 +1689,10 @@ static void rz_nativeForkSystemServer_pre(struct zygisk_context *ctx) {
   FLAG_SET(ctx, SERVER_FORK_AND_SPECIALIZE);
 
   rz_fork_pre(ctx);
-  if (!is_zygote_child(ctx)) return;
+  if (!is_zygote_child(ctx)) {
+    zygote_heap_dirty = true;
+    return;
+  }
 
   rz_run_modules_pre(ctx);
 
@@ -1702,16 +1714,11 @@ static void rz_nativeForkAndSpecialize_pre(struct zygisk_context *ctx) {
 
   rz_fork_pre(ctx);
   if (!is_zygote_child(ctx)) {
-    /* INFO: Only schedule a pre-fork GC when a root-granted or manager app (including
-               isolated WebView/WebUI renderers) was launched, avoiding synchronous GC
-               on normal app launches. */
-    if (!zygote_heap_dirty && ctx->args.app && ctx->args.app->uid && *ctx->args.app->uid >= 10000) {
-      uid_t app_uid = resolve_effective_uid(ctx->env, (uid_t)*ctx->args.app->uid, ctx->args.app->app_data_dir);
-      if ((app_uid % 100000u) >= 10000u && rezygiskd_is_root_or_manager(app_uid)) {
-        zygote_heap_dirty = true;
-      }
-      registers_clear();
-    }
+    /* INFO: Always schedule a pre-fork GC after any app fork so startup argument
+               strings (package-name, nice-name, app-data-dir) for any root, hook,
+               hiding, or manager app are wiped from Zygote's ART heap before the
+               next child forks, without parent-Zygote IPC to zygiskd. */
+    zygote_heap_dirty = true;
     return;
   }
 
